@@ -259,6 +259,19 @@ describe("engine", () => {
     expect(engine.getSnapshot()).toMatchObject({ generation: 1, best: [], champion: null, paused: false, time: 0 });
   });
 
+  it("skipping over several frames gives exactly the same result as stepping at once", () => {
+    const [a, b] = [new EvolutionEngine(), new EvolutionEngine()];
+    a.start(null);
+    b.start(null);
+    b.setPaused(true);
+    a.stepGeneration();
+    b.skipGeneration();
+    expect(b.getSnapshot().active).toBe(true);
+    for (let i = 0; i < 10000 && b.getSnapshot().skipping; i++) b.frame(0.016);
+    expect(b.getSnapshot().average).toEqual(a.getSnapshot().average);
+    expect(b.getSnapshot()).toMatchObject({ generation: 2, paused: true, active: false });
+  });
+
   it("limits food drops per generation", () => {
     const engine = new EvolutionEngine();
     engine.start(null);

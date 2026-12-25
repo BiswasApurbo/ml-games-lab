@@ -1,3 +1,4 @@
+import { tanh } from "@/lib/dmath";
 import type { Rng } from "@/lib/rng";
 
 /**
@@ -53,12 +54,12 @@ export function think(genome: Genome, input: ArrayLike<number>, out: Activations
   for (let h = 0; h < HIDDEN; h++) {
     let sum = 0;
     for (let i = 0; i < INPUTS; i++) sum += genome[k++] * input[i];
-    out.hidden[h] = Math.tanh(sum + genome[k++]);
+    out.hidden[h] = tanh(sum + genome[k++]);
   }
   for (let o = 0; o < OUTPUTS; o++) {
     let sum = 0;
     for (let h = 0; h < HIDDEN; h++) sum += genome[k++] * out.hidden[h];
-    out.output[o] = Math.tanh(sum + genome[k++]);
+    out.output[o] = tanh(sum + genome[k++]);
   }
 }
 

@@ -14,7 +14,7 @@ import {
 import fixture from "./held-out.fixture.json";
 import { forward, inputGradient, pack, softmax, unpack } from "./mlp";
 import { findFrame, GRID, PIXELS, sampleGrid } from "./preprocess";
-import { changeFrom, createRaster, inkOf, RASTER_SIZE, rasterize, type Stroke } from "./raster";
+import { changeFrom, createRaster, inkOf, RASTER_SIZE, rasterize, tryPaint, type Stroke } from "./raster";
 import { variantCount, writeDigit } from "./templates";
 
 const sum = (xs: ArrayLike<number>) => Array.from(xs).reduce((a, b) => a + b, 0);
@@ -41,6 +41,20 @@ describe("raster", () => {
     expect(changeFrom(a, a)).toBe(0);
     expect(changeFrom(a, createRaster())).toBeCloseTo(1, 5);
     expect(changeFrom(a, rasterize([line(40, 100, 240, 100), line(40, 200, 240, 200)]))).toBeCloseTo(1, 1);
+  });
+
+  it("tryPaint agrees with a full comparison, and restores what it rejects", () => {
+    const original = rasterize(writeDigit(3, createRng(1), 0, 11));
+    const raster = original.slice();
+    let total = 0;
+    for (const s of [line(20, 30, 250, 260), line(100, 20, 120, 270, "erase"), line(-50, 10, 40, 10)]) {
+      total += tryPaint(raster, original, [s], () => true)!;
+    }
+    expect(total / inkOf(original)).toBeCloseTo(changeFrom(original, raster), 4);
+    const before = raster.slice();
+    expect(tryPaint(raster, original, [line(10, 200, 270, 100)], () => false)).toBeNull();
+    expect(raster).toEqual(before);
+    expect(tryPaint(raster, original, [line(-500, -500, -400, -400)], () => true)).toBe(0);
   });
 
   it("ignores points outside the canvas without failing", () => {
@@ -223,6 +237,25 @@ describe("draw mode", () => {
 });
 
 describe("fool mode", () => {
+  it("batches pen movement into one prediction per flush, and never misses the last point", () => {
+    const engine = new ClassifierEngine();
+    engine.startFool();
+    let updates = 0;
+    engine.subscribe(() => updates++);
+    engine.penDown({ x: 60, y: 60 });
+    updates = 0;
+    for (let i = 0; i < 50; i++) engine.penMove({ x: 60 + i * 3, y: 60 + i * 2 });
+    expect(updates).toBe(0);
+    engine.flush();
+    engine.flush();
+    expect(updates).toBe(1);
+    engine.penMove({ x: 60, y: 220 });
+    engine.penUp();
+    expect(engine.getSnapshot().prediction.probabilities).toEqual(
+      classify(rasterize(engine.actions.flat())).probabilities,
+    );
+  });
+
   it("will not lock a digit the model does not read correctly", () => {
     const engine = new ClassifierEngine();
     engine.startFool();

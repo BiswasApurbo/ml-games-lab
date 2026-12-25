@@ -73,6 +73,53 @@ export function changeFrom(original: Raster, current: Raster): number {
   return diff / Math.max(1e-6, inkOf(original));
 }
 
+/**
+ * Paints strokes unless `accept` turns the change down, in which case the raster
+ * is put back. `accept` gets the change in ink difference from `original`, and
+ * only the pixels under the strokes are examined. Returns that change, or null.
+ */
+export function tryPaint(
+  raster: Raster,
+  original: Raster,
+  strokes: Stroke[],
+  accept: (delta: number) => boolean,
+): number | null {
+  let [x0, y0, x1, y1] = [RASTER_SIZE, RASTER_SIZE, 0, 0];
+  for (const { points, radius } of strokes) {
+    for (const p of points) {
+      x0 = Math.min(x0, Math.floor((p.x - radius) * SCALE) - 2);
+      y0 = Math.min(y0, Math.floor((p.y - radius) * SCALE) - 2);
+      x1 = Math.max(x1, Math.ceil((p.x + radius) * SCALE) + 2);
+      y1 = Math.max(y1, Math.ceil((p.y + radius) * SCALE) + 2);
+    }
+  }
+  x0 = Math.max(0, x0);
+  y0 = Math.max(0, y0);
+  x1 = Math.min(RASTER_SIZE, x1);
+  y1 = Math.min(RASTER_SIZE, y1);
+  if (x1 <= x0 || y1 <= y0) return 0; // entirely off the canvas
+  const difference = () => {
+    let sum = 0;
+    for (let y = y0; y < y1; y++) {
+      for (let i = y * RASTER_SIZE + x0; i < y * RASTER_SIZE + x1; i++) sum += Math.abs(raster[i] - original[i]);
+    }
+    return sum;
+  };
+  const width = x1 - x0;
+  const saved = new Float32Array(width * (y1 - y0));
+  for (let y = y0; y < y1; y++) {
+    saved.set(raster.subarray(y * RASTER_SIZE + x0, y * RASTER_SIZE + x1), (y - y0) * width);
+  }
+  const before = difference();
+  for (const stroke of strokes) paintStroke(raster, stroke);
+  const delta = difference() - before;
+  if (accept(delta)) return delta;
+  for (let y = y0; y < y1; y++) {
+    raster.set(saved.subarray((y - y0) * width, (y - y0 + 1) * width), y * RASTER_SIZE + x0);
+  }
+  return null;
+}
+
 /** Random dots near a point, for the speckle tool. */
 export function speckle(center: Point, rng: Rng, count = 3): Stroke[] {
   return Array.from({ length: count }, () => {

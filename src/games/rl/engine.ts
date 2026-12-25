@@ -122,8 +122,7 @@ export class RescueEngine extends Store<Snapshot> {
       successRate: this.outcomes.length ? this.outcomes.filter(Boolean).length / this.outcomes.length : 0,
       successes: this.outcomes.filter(Boolean).length,
       lastOutcome: this.lastOutcome,
-      returns: this.returns.slice(),
-      averages: this.averages.slice(),
+      ...this.history(),
       firstEpisode: this.episode - this.returns.length + 1,
       heatmap: this.heatmap,
       episodesLeft: this.mission && this.mission.episodes - this.episode,
@@ -131,6 +130,16 @@ export class RescueEngine extends Store<Snapshot> {
       tool: this.tool,
       notice: this.notice,
     };
+  }
+
+  private copied = { episode: -1, returns: [] as readonly number[], averages: [] as readonly number[] };
+
+  /** Copies the chart data only after an episode ends, so the chart can skip redraws. */
+  private history() {
+    if (this.copied.episode !== this.episode) {
+      this.copied = { episode: this.episode, returns: this.returns.slice(), averages: this.averages.slice() };
+    }
+    return { returns: this.copied.returns, averages: this.copied.averages };
   }
 
   /** How far the agent has moved between cells, for smooth drawing. */
@@ -180,6 +189,7 @@ export class RescueEngine extends Store<Snapshot> {
     this.outcomes = [];
     this.returns = [];
     this.averages = [];
+    this.copied = { episode: -1, returns: [], averages: [] };
     this.lastOutcome = null;
     this.result = null;
     this.notice = "";

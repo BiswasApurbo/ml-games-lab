@@ -4,10 +4,11 @@ import { attackMap, classify, type Prediction } from "./classify";
 import {
   changeFrom,
   createRaster,
-  paintSegment,
+  inkOf,
   paintStroke,
   rasterize,
   speckle,
+  tryPaint,
   type Point,
   type Raster,
   type Stroke,
@@ -60,6 +61,8 @@ export interface Verdict {
 export interface Snapshot {
   phase: Phase;
   paused: boolean;
+  /** True while the clock runs or the pen is down, so the page must keep drawing. */
+  active: boolean;
   level: number;
   score: number;
   streak: number;
@@ -117,6 +120,9 @@ export class ClassifierEngine extends Store<Snapshot> {
   private hintUsed = false;
   private cost = 0;
   private blocked = false;
+  private originalInk = 1;
+  /** True when the prediction is older than the ink. */
+  private stale = false;
   private pen: Point | null = null;
   private shownTime = 0;
 
@@ -124,6 +130,7 @@ export class ClassifierEngine extends Store<Snapshot> {
     return {
       phase: this.phase,
       paused: this.paused,
+      active: !this.paused && (this.phase === "draw" || this.pen !== null),
       level: this.level,
       score: this.score,
       streak: this.streak,
@@ -202,7 +209,7 @@ export class ClassifierEngine extends Store<Snapshot> {
     this.pen = p;
     this.actions.push([]);
     this.apply(p, p);
-    this.publish();
+    this.flush();
   }
 
   penMove(p: Point) {
@@ -211,13 +218,13 @@ export class ClassifierEngine extends Store<Snapshot> {
     if (distance < (this.isSpeckling ? SPECKLE_SPACING : 1.5)) return;
     this.apply(this.pen, p);
     this.pen = p;
-    this.publish();
   }
 
   penUp() {
     if (!this.pen) return;
     this.pen = null;
     if (this.actions.at(-1)?.length === 0) this.actions.pop();
+    if (this.stale) this.predict();
     if (this.phase === "attack") this.checkFooled();
     this.publish();
   }
@@ -233,41 +240,55 @@ export class ClassifierEngine extends Store<Snapshot> {
   /** Paints from `a` to `b` with the active tool, unless it would break the budget. */
   private apply(a: Point, b: Point) {
     const action = this.actions[this.actions.length - 1];
+    const points = a === b ? [a] : [a, b];
     if (this.phase !== "attack") {
-      this.paint(this.raster, action, a, b, "ink", PEN_RADIUS);
+      const stroke: Stroke = { mode: "ink", radius: PEN_RADIUS, points };
+      paintStroke(this.raster, stroke);
+      this.record(action, stroke);
     } else {
-      const trial = this.raster.slice();
-      const added: Stroke[] = [];
-      if (this.tool === "speckle") {
-        added.push(...speckle(b, this.rng));
-        added.forEach((s) => paintStroke(trial, s));
-      } else {
-        paintSegment(trial, a, b, TOOL_RADIUS[this.tool], this.tool === "eraser" ? "erase" : "ink");
+      const strokes: Stroke[] = this.isSpeckling
+        ? speckle(b, this.rng)
+        : [{ mode: this.tool === "eraser" ? "erase" : "ink", radius: TOOL_RADIUS[this.tool], points }];
+      const { budget } = FOOL_LEVELS[this.level];
+      const delta = tryPaint(
+        this.raster,
+        this.original,
+        strokes,
+        // Going back toward the original is always allowed.
+        (d) => d <= 0 || this.cost + d / this.originalInk <= budget,
+      );
+      this.blocked = delta === null;
+      if (delta === null) {
+        this.stale = true;
+        return;
       }
-      const cost = changeFrom(this.original, trial);
-      // Going back toward the original is always allowed.
-      this.blocked = cost > FOOL_LEVELS[this.level].budget && cost > this.cost;
-      if (this.blocked) return;
-      if (this.tool === "speckle") {
-        action.push(...added);
-        this.raster = trial;
-      } else {
-        this.paint(this.raster, action, a, b, this.tool === "eraser" ? "erase" : "ink", TOOL_RADIUS[this.tool]);
-      }
-      this.cost = cost;
+      this.cost = Math.max(0, this.cost + delta / this.originalInk);
+      strokes.forEach((s) => this.record(action, s));
     }
-    this.predict();
+    this.stale = true;
   }
 
-  private paint(raster: Raster, action: Stroke[], a: Point, b: Point, mode: Stroke["mode"], radius: number) {
-    paintSegment(raster, a, b, radius, mode);
+  /** Adds a stroke to an action, extending the previous one where they join. */
+  private record(action: Stroke[], stroke: Stroke) {
     const last = action.at(-1);
     const end = last?.points.at(-1);
-    if (last && end && end.x === a.x && end.y === a.y) last.points.push(b);
-    else action.push({ mode, radius, points: a === b ? [a] : [a, b] });
+    const [first, next] = stroke.points;
+    if (last && end && next && end.x === first.x && end.y === first.y) last.points.push(next);
+    else action.push(stroke);
+  }
+
+  /**
+   * Runs the network on ink drawn since the last call. A fast pointer reports
+   * many points per frame, so the page calls this once per frame instead.
+   */
+  flush() {
+    if (!this.stale) return;
+    this.predict();
+    this.publish();
   }
 
   private predict() {
+    this.stale = false;
     this.prediction = this.phase === "attack" ? classify(this.raster, this.prediction.frame) : classify(this.raster);
   }
 
@@ -326,11 +347,13 @@ export class ClassifierEngine extends Store<Snapshot> {
   }
 
   submit() {
+    if (this.stale) this.predict();
     if (this.phase === "draw" && !this.paused && this.prediction.digit !== null) this.judge(false);
   }
 
   /** Judges the actual prediction for the ink on the canvas. */
   private judge(timedOut: boolean) {
+    if (this.stale) this.predict();
     const { digit, confidence } = this.prediction;
     const passed = digit === this.asked && confidence >= DRAW_LEVELS[this.level].confidence;
     this.streak = passed ? this.streak + 1 : 0;
@@ -379,6 +402,7 @@ export class ClassifierEngine extends Store<Snapshot> {
     this.base = this.actions.flat();
     this.actions = [];
     this.original = this.raster.slice();
+    this.originalInk = Math.max(1e-6, inkOf(this.original));
     this.cost = 0;
     this.tool = "pen";
     this.hint = false;

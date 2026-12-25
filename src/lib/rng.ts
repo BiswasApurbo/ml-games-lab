@@ -1,3 +1,5 @@
+import { cos, log, PI } from "./dmath";
+
 /** Seeded pseudo-random numbers. Every game draws its randomness from here. */
 export interface Rng {
   /** Uniform float in [0, 1). */
@@ -8,6 +10,8 @@ export interface Rng {
   int(n: number): number;
   /** Normal sample with mean 0 and standard deviation 1. */
   gaussian(): number;
+  /** The generator's position. Restoring it resumes the same sequence. */
+  state: number;
 }
 
 /** xmur3-style string hash to a 32-bit integer. */
@@ -32,12 +36,18 @@ export function createRng(seed: string | number): Rng {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
   return {
+    get state() {
+      return state;
+    },
+    set state(value) {
+      state = value | 0;
+    },
     next,
     range: (min, max) => min + (max - min) * next(),
     int: (n) => Math.floor(next() * n),
     gaussian: () => {
       const u = 1 - next(); // in (0, 1], so the log is finite
-      return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * next());
+      return Math.sqrt(-2 * log(u)) * cos(2 * PI * next());
     },
   };
 }

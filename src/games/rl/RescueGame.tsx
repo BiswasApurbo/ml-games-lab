@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent } from "react";
+import { memo, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent } from "react";
+import { Canvas } from "@/components/Canvas";
 import { StartCard, TitleScreen } from "@/components/GameShell";
 import { LineChart } from "@/components/LineChart";
 import { Button, Choice, Panel, ResultCard, Slider, Stat, StatRow, Toggle } from "@/components/ui";
 import { GAMES } from "@/lib/games";
-import { beginCanvas, pointerPosition, useBestScore, useFrameLoop } from "@/lib/hooks";
+import { pointerPosition, useAnimation, useAutoPause, useBestScore, useSurface } from "@/lib/hooks";
 import { RescueEngine, SPEEDS, WINDOW, type Snapshot } from "./engine";
 import { HEIGHT, MAX_REWARDS, MISSIONS, WIDTH, type Cell, type Mission } from "./maze";
 import { CELL, drawMaze } from "./render";
@@ -114,15 +115,7 @@ function Game({ engine, snap }: { engine: RescueEngine; snap: Snapshot }) {
         <Actions engine={engine} snap={snap} />
 
         <Panel title="Return by episode">
-          <LineChart
-            xLabel="Episode"
-            firstX={snap.firstEpisode}
-            series={[
-              { label: "Return", color: "#d97a2b", values: snap.returns },
-              { label: `Average of last ${WINDOW}`, color: "#3987e5", values: snap.averages },
-            ]}
-            empty="Each finished episode adds a point: the total reward the robot earned."
-          />
+          <ReturnChart returns={snap.returns} averages={snap.averages} firstEpisode={snap.firstEpisode} />
         </Panel>
       </div>
 
@@ -175,18 +168,40 @@ function Game({ engine, snap }: { engine: RescueEngine; snap: Snapshot }) {
   );
 }
 
+/** Redraws only when an episode ends, not with every update of the numbers. */
+const ReturnChart = memo(function ReturnChart(props: {
+  returns: readonly number[];
+  averages: readonly number[];
+  firstEpisode: number;
+}) {
+  return (
+    <LineChart
+      xLabel="Episode"
+      firstX={props.firstEpisode}
+      series={[
+        { label: "Return", color: "#d97a2b", values: props.returns },
+        { label: `Average of last ${WINDOW}`, color: "#3987e5", values: props.averages },
+      ]}
+      empty="Each finished episode adds a point: the total reward the robot earned."
+    />
+  );
+});
+
 function Board({ engine, snap }: { engine: RescueEngine; snap: Snapshot }) {
-  const canvas = useRef<HTMLCanvasElement>(null);
+  const board = useSurface(WIDTH * CELL, HEIGHT * CELL);
   const [cursor, setCursor] = useState<number | null>(null);
   const painting = useRef(false);
   const editing = snap.phase === "edit";
-  const w = WIDTH * CELL;
-  const h = HEIGHT * CELL;
 
-  useFrameLoop((dt) => {
-    engine.frame(dt);
-    const ctx = beginCanvas(canvas.current, w, h);
-    if (ctx) drawMaze(ctx, engine, { heatmap: snap.heatmap, editing, cursor });
+  useAutoPause(() => engine.setRunning(false));
+  useAnimation({
+    active: snap.running,
+    surfaces: [board],
+    advance: (dt) => engine.frame(dt),
+    draw: () => {
+      const ctx = board.begin();
+      if (ctx) drawMaze(ctx, engine, { heatmap: snap.heatmap, editing, cursor });
+    },
   });
 
   const cellAt = (e: PointerEvent<HTMLCanvasElement>) => {
@@ -221,8 +236,8 @@ function Board({ engine, snap }: { engine: RescueEngine; snap: Snapshot }) {
   };
 
   return (
-    <canvas
-      ref={canvas}
+    <Canvas
+      surface={board}
       tabIndex={editing ? 0 : -1}
       role={editing ? "application" : "img"}
       aria-label={

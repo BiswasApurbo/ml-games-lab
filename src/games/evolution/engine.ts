@@ -70,6 +70,8 @@ export const DEFAULT_SEED = "darwin";
 export const GENERATION_SECONDS = 20;
 export const DUEL_SECONDS = 30;
 export const DROPS_PER_GENERATION = 5;
+/** Simulation time allowed per frame, leaving room to draw at 60 per second. */
+const FRAME_BUDGET_MS = 10;
 export const SPEEDS = [1, 4, 16, 64];
 
 export type Phase = "title" | "evolve" | "won" | "lost" | "duel" | "duelOver";
@@ -93,6 +95,9 @@ interface CreatureView {
 export interface Snapshot {
   phase: Phase;
   paused: boolean;
+  /** True while something moves, so the page must keep drawing. */
+  active: boolean;
+  skipping: boolean;
   seed: string;
   speed: number;
   settings: Settings;
@@ -135,6 +140,8 @@ export class EvolutionEngine extends Store<Snapshot> {
   private rng: Rng;
   private phase: Phase = "title";
   private paused = false;
+  /** Set while the rest of a generation is computed at full speed. */
+  private skipping = false;
   private speed = 1;
   private seed = DEFAULT_SEED;
   private settings: Settings = { ...DEFAULTS };
@@ -177,6 +184,8 @@ export class EvolutionEngine extends Store<Snapshot> {
     return {
       phase: this.phase,
       paused: this.paused,
+      active: this.skipping || (!this.paused && (this.phase === "evolve" || this.phase === "duel")),
+      skipping: this.skipping,
       seed: this.seed,
       speed: this.speed,
       settings: this.settings,
@@ -281,6 +290,22 @@ export class EvolutionEngine extends Store<Snapshot> {
     this.publish();
   }
 
+  /**
+   * The same as stepGeneration, but spread over several frames so the page
+   * keeps responding while a large population is computed.
+   */
+  skipGeneration() {
+    if (this.phase !== "evolve") return;
+    this.skipping = true;
+    this.publish();
+  }
+
+  /** How far to draw creatures between their last two steps, from 0 to 1. */
+  get blend() {
+    const gliding = !this.paused && !this.skipping && (this.phase === "duel" || this.speed <= 4);
+    return gliding ? Math.min(1, this.pending / STEP) : 1;
+  }
+
   drop(x: number, y: number) {
     if (this.phase !== "evolve" || this.drops === 0) return;
     this.drops--;
@@ -317,6 +342,7 @@ export class EvolutionEngine extends Store<Snapshot> {
     this.watched = null;
     this.pilotHeading = null;
     this.duelWaiting = true;
+    this.skipping = false;
     this.pending = 0;
     this.duelCount++;
     const { genome } = this.champion;
@@ -342,6 +368,12 @@ export class EvolutionEngine extends Store<Snapshot> {
   }
 
   frame(dt: number) {
+    if (this.skipping) {
+      const deadline = performance.now() + FRAME_BUDGET_MS;
+      while (this.skipping && performance.now() < deadline) this.advance();
+      this.publishSometimes(dt);
+      return;
+    }
     const running = (this.phase === "evolve" || this.phase === "duel") && !this.paused;
     if (!running) return;
     if (this.phase === "duel" && this.duelWaiting) {
@@ -351,7 +383,7 @@ export class EvolutionEngine extends Store<Snapshot> {
     const speed = this.phase === "duel" ? 1 : this.speed;
     this.pending += dt * speed;
     // Never let simulation work eat the whole frame; drop time instead.
-    const deadline = performance.now() + 10;
+    const deadline = performance.now() + FRAME_BUDGET_MS;
     while (this.pending >= STEP) {
       this.pending -= STEP;
       this.advance();
@@ -361,6 +393,11 @@ export class EvolutionEngine extends Store<Snapshot> {
       }
       if (performance.now() > deadline) this.pending = Math.min(this.pending, STEP);
     }
+    this.publishSometimes(dt);
+  }
+
+  /** The numbers on screen refresh about 8 times a second, not every frame. */
+  private publishSometimes(dt: number) {
     this.sincePublish += dt;
     if (this.sincePublish > 0.12) {
       this.sincePublish = 0;
@@ -391,6 +428,7 @@ export class EvolutionEngine extends Store<Snapshot> {
 
   private finishGeneration() {
     const { creatures } = this.world;
+    this.skipping = false;
     const fitness = creatures.map(fitnessOf);
     this.lastFitness = fitness;
     const top = fitness.indexOf(Math.max(...fitness));
@@ -430,6 +468,7 @@ export class EvolutionEngine extends Store<Snapshot> {
     }
     this.spread = diversity(this.genomes);
     this.watched = null;
+    this.skipping = false;
     this.pending = 0;
     this.drops = DROPS_PER_GENERATION;
     return createWorld(this.genomes, {

@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent } from "react";
+import { memo, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent } from "react";
+import { Canvas } from "@/components/Canvas";
 import { StartCard, TitleScreen } from "@/components/GameShell";
 import { LineChart } from "@/components/LineChart";
 import { Button, Choice, Panel, ResultCard, Slider, Stat, StatRow, Toggle } from "@/components/ui";
 import { GAMES } from "@/lib/games";
-import { beginCanvas, pointerPosition, useBestScore, useFrameLoop } from "@/lib/hooks";
+import { pointerPosition, useAnimation, useAutoPause, useBestScore, useSurface, type Surface } from "@/lib/hooks";
 import { randomSeed } from "@/lib/rng";
 import {
   DROPS_PER_GENERATION,
@@ -74,8 +75,8 @@ function MissionCard({ mission, onStart }: { mission: Mission; onStart: () => vo
 }
 
 function Arena({ engine, snap }: { engine: EvolutionEngine; snap: Snapshot }) {
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const brainCanvas = useRef<HTMLCanvasElement>(null);
+  const arena = useSurface(WIDTH, HEIGHT);
+  const brain = useSurface(BRAIN_WIDTH, BRAIN_HEIGHT);
   const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null);
   const keys = useRef(new Set<string>());
   const pointer = useRef<{ x: number; y: number } | null>(null);
@@ -113,27 +114,37 @@ function Arena({ engine, snap }: { engine: EvolutionEngine; snap: Snapshot }) {
     };
   }, [dueling]);
 
-  useFrameLoop((dt) => {
-    if (dueling) {
-      let dx = 0;
-      let dy = 0;
-      for (const key of keys.current) {
-        dx += DIRECTIONS[key][0];
-        dy += DIRECTIONS[key][1];
-      }
-      const me = engine.world.creatures[0];
-      if (dx === 0 && dy === 0 && pointer.current) {
-        dx = pointer.current.x - me.x;
-        dy = pointer.current.y - me.y;
-      }
-      engine.setPilot(dx === 0 && dy === 0 ? null : Math.atan2(dy, dx));
+  const steer = () => {
+    let dx = 0;
+    let dy = 0;
+    for (const key of keys.current) {
+      dx += DIRECTIONS[key][0];
+      dy += DIRECTIONS[key][1];
     }
-    engine.frame(dt);
-    const ctx = beginCanvas(canvas.current, WIDTH, HEIGHT);
-    if (ctx) drawWorld(ctx, engine.world, { focus: engine.focus, duel: inDuel, cursor: inDuel ? null : cursor });
-    const brain = beginCanvas(brainCanvas.current, BRAIN_WIDTH, BRAIN_HEIGHT);
-    const shown = inDuel ? engine.world.creatures[1] : engine.focus;
-    if (brain && shown) drawBrain(brain, shown);
+    const me = engine.world.creatures[0];
+    if (dx === 0 && dy === 0 && pointer.current) {
+      dx = pointer.current.x - me.x;
+      dy = pointer.current.y - me.y;
+    }
+    engine.setPilot(dx === 0 && dy === 0 ? null : Math.atan2(dy, dx));
+  };
+
+  useAutoPause(() => engine.setPaused(true));
+  useAnimation({
+    active: snap.active,
+    surfaces: [arena, brain],
+    advance: (dt) => {
+      if (dueling) steer();
+      engine.frame(dt);
+    },
+    draw: ({ effects }) => {
+      const { world, focus, blend } = engine;
+      const ctx = arena.begin();
+      if (ctx) drawWorld(ctx, world, { focus, duel: inDuel, cursor: inDuel ? null : cursor, blend, effects });
+      const shown = inDuel ? world.creatures[1] : focus;
+      const net = shown && brain.begin();
+      if (net) drawBrain(net, shown);
+    },
   });
 
   const act = (x: number, y: number) => {
@@ -189,8 +200,8 @@ function Arena({ engine, snap }: { engine: EvolutionEngine; snap: Snapshot }) {
         )}
 
         <div className="relative">
-          <canvas
-            ref={canvas}
+          <Canvas
+            surface={arena}
             tabIndex={0}
             role="application"
             aria-label={
@@ -234,7 +245,7 @@ function Arena({ engine, snap }: { engine: EvolutionEngine; snap: Snapshot }) {
             <>
               {!over && (
                 <>
-                  <Button onClick={() => engine.stepGeneration()}>Step one generation</Button>
+                  <Button onClick={() => engine.skipGeneration()}>Step one generation</Button>
                   <Button disabled={!snap.champion} onClick={() => engine.startDuel()}>
                     Duel the champion
                   </Button>
@@ -256,17 +267,7 @@ function Arena({ engine, snap }: { engine: EvolutionEngine; snap: Snapshot }) {
         )}
 
         <Panel title="Fitness by generation">
-          <LineChart
-            xLabel="Generation"
-            series={[
-              { label: "Best", color: "#d97a2b", values: snap.best },
-              { label: "Average", color: "#3987e5", values: snap.average },
-            ]}
-            goal={
-              snap.mission ? { value: snap.mission.target, label: `Target average ${snap.mission.target}` } : undefined
-            }
-            empty="The first point appears when generation 1 ends."
-          />
+          <FitnessChart best={snap.best} average={snap.average} target={snap.mission?.target} />
         </Panel>
       </div>
 
@@ -319,11 +320,30 @@ function Arena({ engine, snap }: { engine: EvolutionEngine; snap: Snapshot }) {
             </div>
           </Panel>
         )}
-        <Inspector engine={engine} snap={snap} brainCanvas={brainCanvas} />
+        <Inspector engine={engine} snap={snap} brain={brain} />
       </div>
     </div>
   );
 }
+
+/** Redraws only when a generation ends, not with every update of the numbers. */
+const FitnessChart = memo(function FitnessChart(props: {
+  best: readonly number[];
+  average: readonly number[];
+  target?: number;
+}) {
+  return (
+    <LineChart
+      xLabel="Generation"
+      series={[
+        { label: "Best", color: "#d97a2b", values: props.best },
+        { label: "Average", color: "#3987e5", values: props.average },
+      ]}
+      goal={props.target ? { value: props.target, label: `Target average ${props.target}` } : undefined}
+      empty="The first point appears when generation 1 ends."
+    />
+  );
+});
 
 function SeedForm({ seed, onApply }: { seed: string; onApply: (seed: string) => void }) {
   const [draft, setDraft] = useState(seed);
@@ -354,15 +374,7 @@ function SeedForm({ seed, onApply }: { seed: string; onApply: (seed: string) => 
   );
 }
 
-function Inspector({
-  engine,
-  snap,
-  brainCanvas,
-}: {
-  engine: EvolutionEngine;
-  snap: Snapshot;
-  brainCanvas: React.RefObject<HTMLCanvasElement | null>;
-}) {
+function Inspector({ engine, snap, brain }: { engine: EvolutionEngine; snap: Snapshot; brain: Surface }) {
   const shown = snap.duel ? snap.duel.rival : snap.watched;
   const { champion } = snap;
   return (
@@ -374,14 +386,15 @@ function Inspector({
           <Stat label="Energy" value={shown.status === "alive" ? shown.energy.toFixed(1) : shown.status} />
         </dl>
       )}
-      <canvas
-        ref={brainCanvas}
+      <Canvas
+        surface={brain}
         role="img"
         aria-label="Live diagram of the creature's neural network"
         className="mt-3 block aspect-[340/210] w-full"
       />
       <p className="text-xs leading-snug text-muted">
-        Blue is positive, orange is negative. Thicker lines are larger weights, and filled circles are active right now.
+        Blue is positive, dashed orange is negative. Thicker lines are larger weights, and filled circles are active
+        right now.
       </p>
       {!snap.duel && !snap.watchingLeader && (
         <Button className="mt-3 w-full" onClick={() => engine.watchLeader()}>

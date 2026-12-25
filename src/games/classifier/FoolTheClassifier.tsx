@@ -2,17 +2,17 @@
 
 import {
   useEffect,
-  useRef,
   useState,
   useSyncExternalStore,
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
 } from "react";
+import { Canvas } from "@/components/Canvas";
 import { StartCard, TitleScreen } from "@/components/GameShell";
 import { Button, Choice, Meter, Panel, ResultCard, Stat, StatRow, Toggle } from "@/components/ui";
 import { GAMES } from "@/lib/games";
-import { beginCanvas, pointerPosition, useBestScore, useFrameLoop } from "@/lib/hooks";
+import { pointerPosition, useAnimation, useAutoPause, useBestScore, useSurface } from "@/lib/hooks";
 import {
   ClassifierEngine,
   DIGITS_PER_LEVEL,
@@ -155,21 +155,31 @@ const Digit = ({ children }: { children: ReactNode }) => (
 );
 
 function Paper({ engine, snap }: { engine: ClassifierEngine; snap: Snapshot }) {
-  const canvas = useRef<HTMLCanvasElement>(null);
+  const paper = useSurface(CANVAS_SIZE, CANVAS_SIZE);
   const [cursor, setCursor] = useState<Point | null>(null);
 
-  useFrameLoop((dt) => {
-    engine.tick(dt);
-    const ctx = beginCanvas(canvas.current, CANVAS_SIZE, CANVAS_SIZE);
-    if (!ctx) return;
-    drawPaper(ctx, {
-      base: engine.base,
-      actions: engine.actions,
-      map: snap.map,
-      input: snap.prediction.input,
-      frame: snap.prediction.frame,
-      cursor: cursor && { at: cursor, down: engine.penIsDown },
-    });
+  useAutoPause(() => {
+    if (engine.canEdit) engine.setPaused(true);
+  });
+  useAnimation({
+    active: snap.active,
+    surfaces: [paper],
+    advance: (dt) => {
+      engine.flush();
+      engine.tick(dt);
+    },
+    draw: () => {
+      const ctx = paper.begin();
+      if (!ctx) return;
+      drawPaper(ctx, {
+        base: engine.base,
+        actions: engine.actions,
+        map: snap.map,
+        input: snap.prediction.input,
+        frame: snap.prediction.frame,
+        cursor: cursor && { at: cursor, down: engine.penIsDown },
+      });
+    },
   });
 
   const at = (e: { clientX: number; clientY: number; currentTarget: Element }) =>
@@ -218,8 +228,8 @@ function Paper({ engine, snap }: { engine: ClassifierEngine; snap: Snapshot }) {
 
   return (
     <div className="relative">
-      <canvas
-        ref={canvas}
+      <Canvas
+        surface={paper}
         tabIndex={0}
         role="application"
         aria-label="Drawing canvas. Arrow keys move the pen, Space puts it down or lifts it, Enter submits, Backspace undoes."
@@ -336,16 +346,20 @@ function Tools({ engine, snap }: { engine: ClassifierEngine; snap: Snapshot }) {
 
 function Opinion({ snap, highlight }: { snap: Snapshot; highlight: number }) {
   const { prediction } = snap;
-  const canvas = useRef<HTMLCanvasElement>(null);
+  const surface = useSurface(GRID, GRID);
   useEffect(() => {
-    const ctx = beginCanvas(canvas.current, GRID, GRID);
-    if (ctx) drawModelInput(ctx, prediction.input);
-  }, [prediction]);
+    const draw = () => {
+      const ctx = surface.begin();
+      if (ctx) drawModelInput(ctx, prediction.input);
+    };
+    draw();
+    return surface.whenResized(draw);
+  }, [surface, prediction]);
   return (
     <Panel title="What the network thinks">
       <div className="flex items-center gap-4">
-        <canvas
-          ref={canvas}
+        <Canvas
+          surface={surface}
           role="img"
           aria-label="The 14 by 14 pixel image the network receives"
           className="size-28 shrink-0 rounded-md border border-line"

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { memo, useCallback, useState } from "react";
 
 export interface Series {
   label: string;
@@ -38,7 +38,7 @@ const show = (v: number) => (Math.abs(v) >= 100 ? v.toFixed(0) : Number(v.toFixe
  * SVG line chart. All series share one y-axis and start at x = `firstX`. Long
  * histories are drawn by sampling evenly spaced points, always keeping the last.
  */
-export function LineChart({
+export const LineChart = memo(function LineChart({
   series,
   xLabel,
   firstX = 1,
@@ -171,4 +171,4 @@ export function LineChart({
       </svg>
     </figure>
   );
-}
+});
