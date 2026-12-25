@@ -81,6 +81,16 @@ function robot(ctx: CanvasRenderingContext2D, x: number, y: number) {
   ctx.fillRect(x + 3, y - 5, 6, 7);
 }
 
+/**
+ * Stripes mark bad cells, so the map does not depend on telling colours apart.
+ * They are level because plain rectangles cost far less to draw than slanted lines.
+ */
+function stripe(ctx: CanvasRenderingContext2D, x: number, y: number) {
+  ctx.globalAlpha = 0.45;
+  ctx.fillStyle = PAPER;
+  for (let i = 0; i < 4; i++) ctx.fillRect(x - CELL / 2 + 1, y - CELL / 2 + 8 + i * 14, CELL - 2, 4);
+}
+
 /** Colours each cell by its best Q-value and points toward its best action. */
 function drawHeatmap(ctx: CanvasRenderingContext2D, engine: RescueEngine) {
   const { maze, env, q, collected } = engine;
@@ -96,19 +106,7 @@ function drawHeatmap(ctx: CanvasRenderingContext2D, engine: RescueEngine) {
     ctx.globalAlpha = 0.12 + 0.6 * (Math.abs(best[i]) / scale);
     ctx.fillStyle = best[i] >= 0 ? "#3987e5" : "#d97a2b";
     ctx.fillRect(x - CELL / 2 + 1, y - CELL / 2 + 1, CELL - 2, CELL - 2);
-    if (best[i] < 0) {
-      // Stripes mark bad cells, so the map does not depend on telling colours apart.
-      ctx.globalAlpha = 0.5;
-      ctx.strokeStyle = PAPER;
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      for (let d = 15; d < 2 * CELL; d += 15) {
-        const over = Math.max(0, d - (CELL - 2));
-        ctx.moveTo(x - CELL / 2 + 1 + over, y - CELL / 2 + 1 + d - over);
-        ctx.lineTo(x - CELL / 2 + 1 + d - over, y - CELL / 2 + 1 + over);
-      }
-      ctx.stroke();
-    }
+    if (best[i] < 0) stripe(ctx, x, y);
     ctx.globalAlpha = 0.9;
     const [dx, dy] = MOVES[values.indexOf(best[i])];
     const cx = x + dx * 21;

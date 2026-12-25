@@ -11,7 +11,9 @@
       "Three missions with target fitness and a generation limit, plus a sandbox",
       "Steer a creature yourself in a 30-second duel against the best evolved brain",
       "Live network diagram and best and average fitness chart",
-      "Seeded runs that can be replayed exactly"
+      "Seeded runs that can be replayed exactly",
+      "Shareable links that replay the same run in any browser, plus a daily challenge",
+      "Automatic save and resume, achievements, and keyboard shortcuts"
     ]
   },
   {
@@ -26,7 +28,9 @@
       "Live confidence for all ten digits as you draw",
       "Eight adversarial levels with a measured change budget",
       "Gradient hint showing which pixels sway the network most",
-      "Mouse, touch, and keyboard drawing with undo"
+      "Mouse, touch, and keyboard drawing with undo",
+      "Interactive first-time tips and scores that explain themselves",
+      "Automatic save and resume, plus achievements"
     ]
   },
   {
@@ -41,7 +45,9 @@
       "Heatmap of learned values and preferred moves",
       "Three preset mazes with limited training episodes",
       "Maze editor with walls, traps, and supplies",
-      "Unreachable mazes detected before training"
+      "Unreachable mazes detected before training",
+      "Shareable maze links, saved mazes, a maze generator, and a daily maze",
+      "Training that saves itself and resumes, plus achievements"
     ]
   }
 ]

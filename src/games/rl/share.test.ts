@@ -56,10 +56,8 @@ describe("generated mazes", () => {
       const engine = new RescueEngine(`day${day}`);
       const mission = dailyMission(`2027-02-${String(day).padStart(2, "0")}`);
       engine.startMission(mission);
-      while (engine.getSnapshot().episode < mission.episodes) {
-        engine.trainStep();
-        engine.setHeatmap(true); // publishes
-      }
+      // The engine publishes when the last allowed episode ends.
+      while (engine.getSnapshot().episode < mission.episodes) engine.trainStep();
       engine.startRescue();
       for (let i = 0; i < 400 && engine.getSnapshot().phase === "rescue"; i++) engine.frame(0.2);
       if (engine.getSnapshot().result?.outcome === "goal") solved++;

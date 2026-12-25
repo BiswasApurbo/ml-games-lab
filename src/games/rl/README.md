@@ -6,11 +6,15 @@ Route: `/games/rl-rescue`
 
 ## How to play
 
-- Pick a mission and press **Train**. The number of training episodes is limited.
+- Pick a mission. Training starts at once, and the number of episodes is limited.
 - Adjust learning rate, discount factor, and epsilon decay while it trains. The heatmap shows what it has learned.
 - Press **Launch rescue** when you trust it. The robot makes one run with no exploring and no learning.
 - In the **maze editor**, paint walls, traps, supplies, the start, and the survivor, and train for as long as you like.
 - Keyboard in the editor: arrow keys move, Space paints, keys 1 to 6 choose what to paint.
+- Shortcuts: P pauses, L launches the rescue, 1 to 4 set the speed, and V shows learned values.
+- **Random maze** makes a solvable maze. **Save maze** keeps up to six, and **Copy maze link** shares one with its
+  learning settings. The daily maze is generated from the date and allows 150 episodes.
+- Training is saved as you go and continues from the last finished episode.
 
 Score: 500 for the rescue, up to 500 for unused training episodes, and 150 per supply collected.
 
@@ -45,6 +49,7 @@ disabled.
 ## Files
 
 `maze.ts` grid, presets, and path check, `qlearning.ts` environment and Q-table, `engine.ts` missions and training,
-`render.ts` drawing, `rl.test.ts` tests.
+`share.ts` maze links and generator, `save.ts` saved training, `achievements.ts` goals, `render.ts` drawing, `*.test.ts`
+tests.
 
 Run and test instructions are in the [main README](../../../README.md).

@@ -13,6 +13,8 @@ Route: `/games/fool-the-classifier`
   halves the thrift bonus.
 - Keyboard: focus the canvas, move with the arrow keys, press Space to put the pen down or lift it, Enter to submit, and
   Backspace to undo.
+- Shortcuts: P pauses, U undoes, S writes a sample, and W shows weak spots.
+- Your level and score are saved between digits, so you can leave and continue later.
 
 ## Model
 
@@ -59,6 +61,6 @@ npx tsx scripts/train-classifier.ts
 ## Files
 
 `raster.ts` strokes to pixels, `preprocess.ts` pixels to model input, `mlp.ts` network and gradient, `classify.ts`
-prediction, `engine.ts` modes and scoring, `classifier.test.ts` tests.
+prediction, `engine.ts` modes, scoring, and saves, `achievements.ts` goals, `*.test.ts` tests.
 
 Run and test instructions are in the [main README](../../../README.md).
