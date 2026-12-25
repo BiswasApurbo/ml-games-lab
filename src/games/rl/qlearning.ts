@@ -73,6 +73,12 @@ export class QTable {
     return Math.max(this.values[k], this.values[k + 1], this.values[k + 2], this.values[k + 3]);
   }
 
+  /** Whether several actions share the highest value, so that greedy picks at random. */
+  tied(state: number): boolean {
+    const k = state * ACTIONS;
+    return this.values.indexOf(this.best(state), k) !== this.values.lastIndexOf(this.best(state), k + ACTIONS - 1);
+  }
+
   /** The highest-valued action. Ties are broken at random. */
   greedy(state: number, rng: Rng): number {
     const best = this.best(state);

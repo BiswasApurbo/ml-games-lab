@@ -59,7 +59,15 @@ export interface Snapshot {
   firstEpisode: number;
   heatmap: boolean;
   episodesLeft: number | null;
-  result: { outcome: Outcome; steps: number; collected: number; rewards: number; score: number } | null;
+  result: {
+    outcome: Outcome;
+    /** It had begun to repeat itself, so the run was ended early. */
+    stuck: boolean;
+    steps: number;
+    collected: number;
+    rewards: number;
+    score: number;
+  } | null;
   tool: Cell;
   notice: string;
 }
@@ -87,6 +95,8 @@ export class RescueEngine extends Store<Snapshot> {
   collected = 0;
   /** Cells visited in the rescue run, for drawing its trail. */
   trail: number[] = [];
+  /** States the rescue run left by its only best move, since it last chose at random. */
+  private certain = new Set<number>();
   private rng: Rng;
   private phase: Phase = "title";
   private run = 0;
@@ -327,6 +337,7 @@ export class RescueEngine extends Store<Snapshot> {
     this.phase = "rescue";
     this.placeAtStart();
     this.trail = [this.cell];
+    this.certain.clear();
     this.pending = 0;
     this.running = true;
     this.publish();
@@ -388,21 +399,27 @@ export class RescueEngine extends Store<Snapshot> {
   }
 
   private rescueStep() {
-    const { env } = this;
-    const action = this.q.greedy(env.state(this.cell, this.collected), this.rng);
+    const { env, q } = this;
+    const state = env.state(this.cell, this.collected);
+    if (q.tied(state)) this.certain.clear();
+    else this.certain.add(state);
+    const action = q.greedy(state, this.rng);
     const next = env.act(this.cell, this.collected, action);
     this.previousCell = this.cell;
     this.cell = next.cell;
     this.collected = next.collected;
     this.trail.push(next.cell);
     this.steps++;
-    const outcome = next.end ?? (this.steps >= env.maxSteps ? "timeout" : null);
+    // Back in one of those states, it would repeat the same moves for ever.
+    const stuck = !next.end && this.certain.has(env.state(this.cell, this.collected));
+    const outcome = next.end ?? (stuck || this.steps >= env.maxSteps ? "timeout" : null);
     if (!outcome) return;
     const collected = this.collected.toString(2).split("1").length - 1;
     this.running = false;
     this.phase = "result";
     this.result = {
       outcome,
+      stuck,
       steps: this.steps,
       collected,
       rewards: this.maze.cells.filter((c) => c === "reward").length,

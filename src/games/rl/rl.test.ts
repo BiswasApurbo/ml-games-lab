@@ -207,6 +207,33 @@ describe("engine", () => {
     expect(engine.trail).toHaveLength(result!.steps + 1);
   });
 
+  it("ends a rescue that is certain to repeat itself, but not one still choosing at random", () => {
+    const walk = (prepare: (engine: RescueEngine, start: number) => void) => {
+      const engine = new RescueEngine("stuck");
+      engine.startMission(MISSIONS[0]);
+      train(engine, 1);
+      engine.q.values.fill(0);
+      prepare(engine, engine.cell);
+      engine.startRescue();
+      for (let i = 0; i < 2000 && engine.getSnapshot().phase === "rescue"; i++) engine.frame(0.1);
+      return engine.getSnapshot().result!;
+    };
+    // Its best moves lead to an empty cell next to the start and straight back.
+    const stuck = walk((engine, start) => {
+      const go = (cell: number, action: number) => engine.env.act(cell, 0, action).cell;
+      const out = [0, 1, 2, 3].find((action) => engine.maze.cells[go(start, action)] === "empty")!;
+      const next = go(start, out);
+      const back = [0, 1, 2, 3].find((action) => go(next, action) === start)!;
+      engine.q.values[start * 4 + out] = 1;
+      engine.q.values[next * 4 + back] = 1;
+    });
+    expect(stuck).toMatchObject({ outcome: "timeout", stuck: true, steps: 2, score: 0 });
+    // With every move equally good it wanders, and crosses its own path without being stopped for it.
+    const wandering = walk(() => {});
+    expect(wandering.stuck).toBe(false);
+    expect(wandering.steps).toBeGreaterThan(1);
+  });
+
   it("pauses and resumes", () => {
     const engine = new RescueEngine("pause");
     engine.startMission(MISSIONS[0]);

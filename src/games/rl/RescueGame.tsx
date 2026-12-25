@@ -563,7 +563,9 @@ function Result({ engine, snap }: { engine: RescueEngine; snap: Snapshot }) {
         <p>
           {result.outcome === "trap"
             ? "Its best guess led somewhere deadly. "
-            : `It used all ${result.steps} moves without reaching the survivor. `}
+            : result.stuck
+              ? `It began repeating itself after ${result.steps} ${result.steps === 1 ? "move" : "moves"} and would never have reached the survivor. `
+              : `It used all ${result.steps} moves without reaching the survivor. `}
           After {snap.episode} episodes the learned values did not yet lead all the way there. Train longer, or raise
           the learning rate.
         </p>

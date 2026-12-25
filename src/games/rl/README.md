@@ -8,7 +8,8 @@ Route: `/games/rl-rescue`
 
 - Pick a mission. Training starts at once, and the number of episodes is limited.
 - Adjust learning rate, discount factor, and epsilon decay while it trains. The heatmap shows what it has learned.
-- Press **Launch rescue** when you trust it. The robot makes one run with no exploring and no learning.
+- Press **Launch rescue** when you trust it. The robot makes one run with no exploring and no learning. The run
+  ends early if the robot is certain to repeat the same moves for ever.
 - In the **maze editor**, paint walls, traps, supplies, the start, and the survivor, and train for as long as you like.
 - Keyboard in the editor: arrow keys move, Space paints, keys 1 to 6 choose what to paint.
 - Shortcuts: P pauses, L launches the rescue, 1 to 4 set the speed, and V shows learned values.
