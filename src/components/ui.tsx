@@ -13,7 +13,7 @@ export function Button({ variant = "default", className = "", type = "button", .
   return (
     <button
       type={type}
-      className={`inline-flex min-h-11 items-center justify-center gap-2 rounded-md border px-4 py-2 text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${look} ${className}`}
+      className={`inline-flex min-h-11 items-center justify-center gap-2 rounded-md border px-4 py-2 text-sm transition active:enabled:translate-y-px active:enabled:brightness-90 disabled:cursor-not-allowed disabled:opacity-45 ${look} ${className}`}
       {...props}
     />
   );
@@ -137,14 +137,14 @@ export function Stat({ label, value, note }: { label: string; value: ReactNode; 
   return (
     <div className="min-w-0">
       <dt className="text-xs text-muted">{label}</dt>
-      <dd className="font-mono text-lg leading-tight tabular-nums">{value}</dd>
-      {note && <dd className="text-xs text-muted">{note}</dd>}
+      <dd className="font-mono leading-tight tabular-nums sm:text-lg">{value}</dd>
+      {note && <dd className="text-xs leading-snug text-muted">{note}</dd>}
     </div>
   );
 }
 
 export function StatRow({ children }: { children: ReactNode }) {
-  return <dl className="grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-4">{children}</dl>;
+  return <dl className="grid grid-cols-4 gap-x-3 sm:gap-x-6">{children}</dl>;
 }
 
 export function Meter({ label, value, text }: { label: string; value: number; text: string }) {

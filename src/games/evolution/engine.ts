@@ -1,6 +1,7 @@
 import { createRng, type Rng } from "@/lib/rng";
 import { Store } from "@/lib/store";
-import { breed, describeBrain, diversity, randomGenome, type Genome } from "./genome";
+import { isCount, isFields, isNumber, isNumbers, packFloats, unpackFloats, type Fields } from "@/lib/validate";
+import { breed, describeBrain, diversity, GENOME_LENGTH, randomGenome, type Genome } from "./genome";
 import {
   createWorld,
   dropFood,
@@ -65,6 +66,18 @@ export const MISSIONS: Mission[] = [
   },
 ];
 
+/** Finds a mission by id. The daily mission is Hunted under a name taken from its seed. */
+export function missionById(id: unknown, seed: string): Mission | null {
+  if (id === "daily") return { ...MISSIONS[1], id: "daily", title: `Daily challenge ${seed.replace("daily-", "")}` };
+  return MISSIONS.find((m) => m.id === id) ?? null;
+}
+
+/** The mission after this one, if there is one. */
+export const nextMission = (id: string): Mission | undefined => {
+  const index = MISSIONS.findIndex((m) => m.id === id);
+  return index < 0 ? undefined : MISSIONS[index + 1];
+};
+
 export const DEFAULTS: Settings = { population: 60, mutation: 0.08, food: 45, predators: false };
 export const DEFAULT_SEED = "darwin";
 export const GENERATION_SECONDS = 20;
@@ -93,6 +106,8 @@ interface CreatureView {
 }
 
 export interface Snapshot {
+  /** Counts runs, so the page can tell a new one from the last. */
+  run: number;
   phase: Phase;
   paused: boolean;
   /** True while something moves, so the page must keep drawing. */
@@ -111,12 +126,56 @@ export interface Snapshot {
   average: readonly number[];
   diversity: number;
   drops: number;
+  /** Food dropped by the player in the whole run. */
+  dropsUsed: number;
   champion: (Champion & ReturnType<typeof describeBrain>) | null;
   watched: CreatureView | null;
   watchingLeader: boolean;
   score: number;
   duel: { player: CreatureView; rival: CreatureView; left: number; waiting: boolean } | null;
   duelWins: number;
+}
+
+/** A run as it stood when the current generation began. */
+export interface SavedRun {
+  mission: string | null;
+  seed: string;
+  settings: Settings;
+  speed: number;
+  generation: number;
+  best: number[];
+  average: number[];
+  champion: (Omit<Champion, "genome"> & { genome: string }) | null;
+  /** All genomes end to end, as packed 64-bit floats. */
+  genomes: string;
+  rng: number;
+  dropsUsed: number;
+  duelWins: number;
+}
+
+function parseSettings(v: unknown): Settings | null {
+  if (!isFields(v) || !isNumber(v.mutation, 0, 1) || !isCount(v.population, 120) || v.population < 10) return null;
+  if (!isCount(v.food, 100) || typeof v.predators !== "boolean") return null;
+  return { population: v.population, mutation: v.mutation, food: v.food, predators: v.predators };
+}
+
+const validChampion = (c: Fields) =>
+  [c.fitness, c.food, c.age, c.generation].every((n) => isNumber(n, 0)) &&
+  unpackFloats(c.genome)?.length === GENOME_LENGTH;
+
+/** Checks a saved run completely, so that `restore` cannot fail. */
+export function parseSavedRun(v: unknown): SavedRun | null {
+  if (!isFields(v) || typeof v.seed !== "string" || v.seed.length > 24) return null;
+  if (v.mission !== null && !missionById(v.mission, v.seed)) return null;
+  if (!parseSettings(v.settings) || !SPEEDS.includes(v.speed as number)) return null;
+  if (!isNumbers(v.best) || !isNumbers(v.average) || v.best.length !== v.average.length) return null;
+  if (v.generation !== v.best.length + 1 || !isNumber(v.rng) || !isCount(v.dropsUsed) || !isCount(v.duelWins))
+    return null;
+  if (v.champion !== null && !(isFields(v.champion) && validChampion(v.champion))) return null;
+  const weights = unpackFloats(v.genomes);
+  const population = (weights?.length ?? 0) / GENOME_LENGTH;
+  if (!isCount(population, 120) || population < 10) return null;
+  return v as unknown as SavedRun;
 }
 
 const view = (c: Creature): CreatureView => ({
@@ -139,6 +198,7 @@ export class EvolutionEngine extends Store<Snapshot> {
   private lastFitness: number[] = [];
   private rng: Rng;
   private phase: Phase = "title";
+  private run = 0;
   private paused = false;
   /** Set while the rest of a generation is computed at full speed. */
   private skipping = false;
@@ -151,6 +211,7 @@ export class EvolutionEngine extends Store<Snapshot> {
   private average: number[] = [];
   private spread = 0;
   private drops = DROPS_PER_GENERATION;
+  private dropsUsed = 0;
   private champion: Champion | null = null;
   private score = 0;
   private duelWins = 0;
@@ -182,6 +243,7 @@ export class EvolutionEngine extends Store<Snapshot> {
     const { creatures } = this.world;
     const inDuel = this.phase === "duel" || this.phase === "duelOver";
     return {
+      run: this.run,
       phase: this.phase,
       paused: this.paused,
       active: this.skipping || (!this.paused && (this.phase === "evolve" || this.phase === "duel")),
@@ -199,6 +261,7 @@ export class EvolutionEngine extends Store<Snapshot> {
       average: this.average,
       diversity: this.spread,
       drops: this.drops,
+      dropsUsed: this.dropsUsed,
       champion: this.champion && { ...this.champion, ...describeBrain(this.champion.genome) },
       watched: this.focus && view(this.focus),
       watchingLeader: this.watched === null,
@@ -215,17 +278,59 @@ export class EvolutionEngine extends Store<Snapshot> {
     };
   }
 
-  start(mission: Mission | null) {
+  /** Starts a mission, or the sandbox. A shared challenge also brings its seed and settings. */
+  start(mission: Mission | null, seed = this.seed, settings = this.settings) {
     this.mission = mission;
-    this.settings = mission
-      ? { ...this.settings, food: mission.food, predators: mission.predators }
-      : { ...this.settings };
+    this.settings = { ...settings };
+    if (mission) Object.assign(this.settings, { food: mission.food, predators: mission.predators });
     this.phase = "evolve";
-    this.reset();
+    this.reset(seed);
+  }
+
+  /** The run as of the start of this generation, or null if there is nothing to resume. */
+  save(): SavedRun | null {
+    if (this.phase !== "evolve") return null;
+    const genomes = new Float64Array(this.genomes.length * GENOME_LENGTH);
+    this.genomes.forEach((g, i) => genomes.set(g, i * GENOME_LENGTH));
+    return {
+      mission: this.mission?.id ?? null,
+      seed: this.seed,
+      settings: this.settings,
+      speed: this.speed,
+      generation: this.generation,
+      best: this.best,
+      average: this.average,
+      champion: this.champion && { ...this.champion, genome: packFloats(this.champion.genome) },
+      genomes: packFloats(genomes),
+      rng: this.rng.state,
+      dropsUsed: this.dropsUsed,
+      duelWins: this.duelWins,
+    };
+  }
+
+  /** Continues a run accepted by `parseSavedRun`, paused at the start of its generation. */
+  restore(run: SavedRun) {
+    this.start(missionById(run.mission, run.seed), run.seed, run.settings);
+    this.speed = run.speed;
+    this.generation = run.generation;
+    this.best = [...run.best];
+    this.average = [...run.average];
+    this.champion = run.champion && { ...run.champion, genome: unpackFloats(run.champion.genome)! };
+    const weights = unpackFloats(run.genomes)!;
+    this.genomes = Array.from({ length: weights.length / GENOME_LENGTH }, (_, i) =>
+      weights.slice(i * GENOME_LENGTH, (i + 1) * GENOME_LENGTH),
+    );
+    this.rng.state = run.rng;
+    this.world = this.populate();
+    this.dropsUsed = run.dropsUsed;
+    this.duelWins = run.duelWins;
+    this.paused = true;
+    this.publish();
   }
 
   /** Restarts from generation 1. The same seed and settings replay the same run. */
   reset(seed = this.seed) {
+    this.run++;
     this.seed = seed.trim() || DEFAULT_SEED;
     this.rng = createRng(this.seed);
     this.generation = 1;
@@ -233,6 +338,7 @@ export class EvolutionEngine extends Store<Snapshot> {
     this.average = [];
     this.champion = null;
     this.score = 0;
+    this.dropsUsed = 0;
     this.duelWins = 0;
     this.duelCount = 0;
     this.paused = false;
@@ -246,7 +352,8 @@ export class EvolutionEngine extends Store<Snapshot> {
     this.phase = "title";
     this.mission = null;
     this.settings = { ...DEFAULTS };
-    this.reset();
+    this.speed = 1;
+    this.reset(DEFAULT_SEED);
   }
 
   setPaused(paused: boolean) {
@@ -309,6 +416,7 @@ export class EvolutionEngine extends Store<Snapshot> {
   drop(x: number, y: number) {
     if (this.phase !== "evolve" || this.drops === 0) return;
     this.drops--;
+    this.dropsUsed++;
     dropFood(this.world, x, y);
     this.publish();
   }

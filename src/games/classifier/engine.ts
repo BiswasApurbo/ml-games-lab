@@ -1,5 +1,6 @@
 import { createRng, randomSeed, type Rng } from "@/lib/rng";
 import { Store } from "@/lib/store";
+import { isCount, isFields } from "@/lib/validate";
 import { attackMap, classify, type Prediction } from "./classify";
 import {
   changeFrom,
@@ -56,9 +57,34 @@ export interface Verdict {
   confidence: number;
   points: number;
   timedOut: boolean;
+  /** How the points add up. Empty when there are none. */
+  reason: string;
+}
+
+/** Progress between digits. A run resumes with a fresh digit at the same level. */
+export interface SavedGame {
+  mode: "draw" | "fool";
+  level: number;
+  score: number;
+  streak: number;
+  bestStreak: number;
+  drawn: number;
+  misses: number;
+}
+
+export function parseSavedGame(v: unknown): SavedGame | null {
+  if (!isFields(v) || (v.mode !== "draw" && v.mode !== "fool")) return null;
+  const { mode, level, score, streak, bestStreak, drawn, misses } = v;
+  const levels = mode === "draw" ? DRAW_LEVELS.length : FOOL_LEVELS.length;
+  if (!isCount(level, levels - 1) || !isCount(score) || !isCount(streak) || !isCount(bestStreak)) return null;
+  if (!isCount(drawn) || !isCount(misses, MAX_MISSES - 1)) return null;
+  if (mode === "draw" && level !== Math.floor(drawn / DIGITS_PER_LEVEL)) return null;
+  return { mode, level, score, streak, bestStreak, drawn, misses };
 }
 
 export interface Snapshot {
+  /** Counts runs, so the page can tell a new one from the last. */
+  run: number;
   phase: Phase;
   paused: boolean;
   /** True while the clock runs or the pen is down, so the page must keep drawing. */
@@ -73,6 +99,8 @@ export interface Snapshot {
   drawn: number;
   misses: number;
   timeLeft: number;
+  /** True while the clock waits for a first-time player to start drawing. */
+  waiting: boolean;
   verdict: Verdict | null;
   tool: Tool;
   hint: boolean;
@@ -84,6 +112,20 @@ export interface Snapshot {
 }
 
 export const multiplier = (streak: number) => 1 + 0.1 * Math.min(10, Math.max(0, streak - 1));
+
+/** The parts of each score, in words, matching the formulas below. */
+export const explainDraw = (confidence: number, secondsLeft: number, streak: number) =>
+  `${(100 * confidence).toFixed(1)} for confidence and ${(5 * Math.max(0, secondsLeft)).toFixed(1)} for time left` +
+  (streak > 1 ? `, times ${multiplier(streak).toFixed(1)} for the streak` : "");
+
+export function explainFool(level: number, cost: number, budget: number, hintUsed: boolean, streak: number) {
+  const thrift = 200 * Math.max(0, 1 - cost / budget);
+  return (
+    `${100 * (level + 1)} for level ${level + 1} and ${(hintUsed ? thrift / 2 : thrift).toFixed(1)} for ink saved` +
+    (hintUsed ? " (halved by the hint)" : "") +
+    (streak > 1 ? `, times ${multiplier(streak).toFixed(1)} for the streak` : "")
+  );
+}
 
 /** Draw mode: up to 100 for confidence and 5 per second left, times the streak bonus. */
 export const drawPoints = (confidence: number, secondsLeft: number, streak: number) =>
@@ -105,7 +147,9 @@ export class ClassifierEngine extends Store<Snapshot> {
   private prediction: Prediction = classify(this.raster);
   private rng: Rng = createRng("classifier");
   private phase: Phase = "title";
+  private run = 0;
   private paused = false;
+  private waiting = false;
   private level = 0;
   private score = 0;
   private streak = 0;
@@ -128,9 +172,10 @@ export class ClassifierEngine extends Store<Snapshot> {
 
   protected snapshot(): Snapshot {
     return {
+      run: this.run,
       phase: this.phase,
       paused: this.paused,
-      active: !this.paused && (this.phase === "draw" || this.pen !== null),
+      active: !this.paused && ((this.phase === "draw" && !this.waiting) || this.pen !== null),
       level: this.level,
       score: this.score,
       streak: this.streak,
@@ -141,6 +186,7 @@ export class ClassifierEngine extends Store<Snapshot> {
       drawn: this.drawn,
       misses: this.misses,
       timeLeft: this.timeLeft,
+      waiting: this.waiting,
       verdict: this.verdict,
       tool: this.tool,
       hint: this.hint,
@@ -156,6 +202,8 @@ export class ClassifierEngine extends Store<Snapshot> {
   }
 
   private begin(phase: Phase) {
+    this.run++;
+    this.waiting = false;
     this.rng = createRng(randomSeed());
     this.level = 0;
     this.score = 0;
@@ -169,14 +217,39 @@ export class ClassifierEngine extends Store<Snapshot> {
     this.wipe();
   }
 
-  startDraw() {
+  /** With `patient`, the first clock waits until the player starts drawing. */
+  startDraw(patient = false) {
     this.begin("draw");
     this.ask();
+    this.waiting = patient;
     this.publish();
   }
 
   startFool() {
     this.begin("setup");
+    this.publish();
+  }
+
+  /** The run as it will be when the next digit or level starts, or null in between. */
+  save(): SavedGame | null {
+    const { phase, score, streak, bestStreak, drawn, misses } = this;
+    const run = { score, streak, bestStreak, drawn, misses };
+    if (phase === "draw" || phase === "drawResult") {
+      return { mode: "draw", level: Math.floor(drawn / DIGITS_PER_LEVEL), ...run };
+    }
+    if (phase === "setup") return { mode: "fool", level: this.level, ...run };
+    if (phase === "fooled") return { mode: "fool", level: this.level + 1, ...run };
+    return null;
+  }
+
+  /** Continues a run accepted by `parseSavedGame`. The clock waits for the first stroke. */
+  restore({ mode, ...progress }: SavedGame) {
+    this.begin(mode === "draw" ? "draw" : "setup");
+    Object.assign(this, progress);
+    if (mode === "draw") {
+      this.ask();
+      this.waiting = true;
+    }
     this.publish();
   }
 
@@ -207,6 +280,7 @@ export class ClassifierEngine extends Store<Snapshot> {
   penDown(p: Point) {
     if (!this.canEdit) return;
     this.pen = p;
+    this.waiting = false;
     this.actions.push([]);
     this.apply(p, p);
     this.flush();
@@ -337,7 +411,7 @@ export class ClassifierEngine extends Store<Snapshot> {
   }
 
   tick(dt: number) {
-    if (this.phase !== "draw" || this.paused) return;
+    if (this.phase !== "draw" || this.paused || this.waiting) return;
     this.timeLeft = Math.max(0, this.timeLeft - dt);
     if (this.timeLeft === 0) this.judge(true);
     else if (this.shownTime - this.timeLeft >= 0.1) {
@@ -362,7 +436,8 @@ export class ClassifierEngine extends Store<Snapshot> {
     this.score += points;
     if (passed) this.drawn++;
     else this.misses++;
-    this.verdict = { passed, asked: this.asked, digit, confidence, points, timedOut };
+    const reason = passed ? explainDraw(confidence, this.timeLeft, this.streak) : "";
+    this.verdict = { passed, asked: this.asked, digit, confidence, points, timedOut, reason };
     this.pen = null;
     const finished = this.drawn >= DRAW_LEVELS.length * DIGITS_PER_LEVEL;
     this.phase = finished || this.misses >= MAX_MISSES ? "drawOver" : "drawResult";
@@ -419,7 +494,8 @@ export class ClassifierEngine extends Store<Snapshot> {
     this.bestStreak = Math.max(this.bestStreak, this.streak);
     const points = foolPoints(this.level, this.cost, budget, this.hintUsed, this.streak);
     this.score += points;
-    this.verdict = { passed: true, asked: to, digit, confidence, points, timedOut: false };
+    const reason = explainFool(this.level, this.cost, budget, this.hintUsed, this.streak);
+    this.verdict = { passed: true, asked: to, digit, confidence, points, timedOut: false, reason };
     this.phase = this.level === FOOL_LEVELS.length - 1 ? "foolOver" : "fooled";
   }
 

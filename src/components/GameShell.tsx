@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { CSSProperties, ReactNode } from "react";
 import type { GameInfo } from "@/lib/games";
+import { Button } from "./ui";
 
 /** Frame shared by every game page: header, game, and the "How it works" notes. */
 export function GameShell({ game, children, notes }: { game: GameInfo; children: ReactNode; notes: ReactNode }) {
@@ -39,22 +40,35 @@ export function GameShell({ game, children, notes }: { game: GameInfo; children:
   );
 }
 
-/** Title screen: what the game is, three steps to play, and ways to start. */
-export function TitleScreen({ game, steps, children }: { game: GameInfo; steps: ReactNode[]; children: ReactNode }) {
+/** Title screen: one button to start, other ways to play, and how to play. */
+export function TitleScreen(props: {
+  game: GameInfo;
+  play: { label: string; onClick: () => void };
+  /** Further buttons beside Play, such as continuing a saved run. */
+  extra?: ReactNode;
+  steps: ReactNode[];
+  children: ReactNode;
+}) {
   return (
     <div className="mx-auto max-w-4xl py-6 sm:py-10">
-      <p className="text-4xl font-bold tracking-tight text-balance sm:text-6xl">{game.title}</p>
-      <p className="mt-4 max-w-2xl text-lg text-muted">{game.pitch}</p>
+      <p className="text-4xl font-bold tracking-tight text-balance sm:text-6xl">{props.game.title}</p>
+      <p className="mt-4 max-w-2xl text-lg text-muted">{props.game.pitch}</p>
+      <div className="mt-7 flex flex-wrap gap-3">
+        <Button variant="primary" className="px-6 text-base" onClick={props.play.onClick}>
+          {props.play.label}
+        </Button>
+        {props.extra}
+      </div>
+      <div className="mt-10">{props.children}</div>
       <h2 className="mt-10 text-sm font-semibold">How to play</h2>
       <ol className="mt-3 grid gap-4 sm:grid-cols-3">
-        {steps.map((step, i) => (
+        {props.steps.map((step, i) => (
           <li key={i} className="border-t-2 border-[var(--accent)] pt-3 text-sm leading-relaxed">
             <span className="mr-2 font-mono text-muted">{i + 1}</span>
             {step}
           </li>
         ))}
       </ol>
-      <div className="mt-10">{children}</div>
     </div>
   );
 }

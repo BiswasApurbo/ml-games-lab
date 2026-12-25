@@ -44,6 +44,13 @@ input[type="range"]:disabled {
   opacity: 0.45;
 }
 
+/* Fingers need a taller target than a mouse does. */
+@media (pointer: coarse) {
+  input[type="range"] {
+    height: 44px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     transition-duration: 0s !important;

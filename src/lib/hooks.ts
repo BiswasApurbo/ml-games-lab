@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { QUALITY, QualityGovernor } from "./quality";
+import { getSettings } from "./settings";
 
 /**
  * A canvas drawn in logical `width` x `height` units at the device's pixel
@@ -95,6 +96,7 @@ export function useAnimation(options: {
   useEffect(() => {
     if (!active) return;
     const quality = (governor.current ??= new QualityGovernor());
+    const calm = window.matchMedia("(prefers-reduced-motion: reduce)");
     let id = 0;
     let last = performance.now();
     const tick = (now: number) => {
@@ -107,7 +109,7 @@ export function useAnimation(options: {
       try {
         // Capped, so a tab that was in the background does not jump ahead.
         advance?.(Math.min(0.1, ms / 1000));
-        draw({ effects: QUALITY[quality.level].effects });
+        draw({ effects: QUALITY[quality.level].effects && !calm.matches });
       } catch (error) {
         setFailure({ error });
         return;
@@ -140,19 +142,27 @@ export function useAnimation(options: {
   });
 }
 
-/** Calls `onHide` when the player switches to another tab or app. */
-export function useAutoPause(onHide: () => void) {
-  const latest = useRef(onHide);
+/**
+ * Calls `pause` when the player switches to another tab or app while `running`.
+ * Returns true until the game runs again, so the page can say why it stopped.
+ */
+export function useAutoPause(running: boolean, pause: () => void): boolean {
+  const [away, setAway] = useState(false);
+  if (away && running) setAway(false);
+  const latest = useRef({ running, pause });
   useEffect(() => {
-    latest.current = onHide;
+    latest.current = { running, pause };
   });
   useEffect(() => {
     const check = () => {
-      if (document.hidden) latest.current();
+      if (!document.hidden || !latest.current.running) return;
+      latest.current.pause();
+      setAway(true);
     };
     document.addEventListener("visibilitychange", check);
     return () => document.removeEventListener("visibilitychange", check);
   }, []);
+  return away;
 }
 
 /** Converts a pointer event to the canvas's logical units. */
@@ -168,39 +178,65 @@ export function pointerPosition(
   };
 }
 
-const listeners = new Set<() => void>();
-
-function readNumber(key: string): number {
-  try {
-    const value = Number(window.localStorage.getItem(key));
-    return Number.isFinite(value) ? value : 0;
-  } catch {
-    return 0; // storage can be blocked; the games work without it
-  }
+/**
+ * Single-key shortcuts for the whole page. Ignored while typing, with a modifier
+ * held, or when the player turned shortcuts off.
+ */
+export function useShortcuts(actions: Record<string, (() => void) | undefined | false>) {
+  const latest = useRef(actions);
+  useEffect(() => {
+    latest.current = actions;
+  });
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.repeat || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || !getSettings().shortcuts) return;
+      const { target } = e;
+      if (target instanceof HTMLInputElement && target.type !== "range") return;
+      const action = latest.current[e.key.toLowerCase()];
+      if (!action) return;
+      e.preventDefault();
+      action();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 }
 
-/** A best score kept in this browser's localStorage. `submit` only raises it. */
-export function useBestScore(name: string): [number, (score: number) => void] {
-  const key = `ml-games-lab:${name}`;
-  const best = useSyncExternalStore(
-    (notify) => {
-      listeners.add(notify);
-      return () => listeners.delete(notify);
-    },
-    () => readNumber(key),
-    () => 0,
+const noChange = () => () => {};
+
+/** The page's query string, for shared links. Empty while rendering on the server. */
+export const useQuery = () =>
+  useSyncExternalStore(
+    noChange,
+    () => window.location.search,
+    () => "",
   );
-  const submit = useCallback(
-    (score: number) => {
-      if (!Number.isFinite(score) || score <= readNumber(key)) return;
-      try {
-        window.localStorage.setItem(key, String(score));
-      } catch {
-        return;
-      }
-      listeners.forEach((notify) => notify());
-    },
-    [key],
+
+/** True in the browser after hydration, for content that depends on the date or storage. */
+export const useIsClient = () =>
+  useSyncExternalStore(
+    noChange,
+    () => true,
+    () => false,
   );
-  return [best, submit];
+
+/** Runs `save` every few seconds while active, and when the page is hidden or left. */
+export function useAutosave(save: () => void, active: boolean) {
+  const latest = useRef(save);
+  useEffect(() => {
+    latest.current = save;
+  });
+  useEffect(() => {
+    if (!active) return;
+    const run = () => latest.current();
+    const id = setInterval(run, 3000);
+    window.addEventListener("pagehide", run);
+    document.addEventListener("visibilitychange", run);
+    return () => {
+      clearInterval(id);
+      window.removeEventListener("pagehide", run);
+      document.removeEventListener("visibilitychange", run);
+      run();
+    };
+  }, [active]);
 }

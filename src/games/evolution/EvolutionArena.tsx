@@ -4,16 +4,35 @@ import { memo, useEffect, useRef, useState, useSyncExternalStore, type KeyboardE
 import { Canvas } from "@/components/Canvas";
 import { StartCard, TitleScreen } from "@/components/GameShell";
 import { LineChart } from "@/components/LineChart";
+import { Badge, Coach, CopyButton, LiveText, Progress } from "@/components/Play";
 import { Button, Choice, Panel, ResultCard, Slider, Stat, StatRow, Toggle } from "@/components/ui";
 import { GAMES } from "@/lib/games";
-import { pointerPosition, useAnimation, useAutoPause, useBestScore, useSurface, type Surface } from "@/lib/hooks";
+import {
+  pointerPosition,
+  useAnimation,
+  useAutoPause,
+  useAutosave,
+  useIsClient,
+  useQuery,
+  useShortcuts,
+  useSurface,
+  type Surface,
+} from "@/lib/hooks";
+import { useAchievements, useRunEnd } from "@/lib/profile";
+import { playSound } from "@/lib/sound";
+import { remove, save, useBestScore, useStored } from "@/lib/storage";
+import { ACHIEVEMENTS } from "./achievements";
+import { dailyChallenge, decodeChallenge, encodeChallenge } from "./share";
 import { randomSeed } from "@/lib/rng";
 import {
   DROPS_PER_GENERATION,
   DUEL_SECONDS,
   EvolutionEngine,
   GENERATION_SECONDS,
+  missionById,
   MISSIONS,
+  nextMission,
+  parseSavedRun,
   SPEEDS,
   type Mission,
   type Snapshot,
@@ -35,17 +54,57 @@ const DIRECTIONS: Record<string, [number, number]> = {
   d: [1, 0],
 };
 
+const GAME = "evolution";
+const RUN = "evolution:run";
+
+/** What this run is called in results and on the clipboard. */
+const runName = (mission: Mission | null) => mission?.title ?? "Sandbox";
+const shareLink = (snap: Snapshot) => window.location.origin + window.location.pathname + encodeChallenge(snap);
+
 export function EvolutionArena() {
   const [engine] = useState(() => new EvolutionEngine());
   const snap = useSyncExternalStore(engine.subscribe, engine.getSnapshot, engine.getSnapshot);
-  if (snap.phase === "title") return <Title onStart={(m) => engine.start(m)} />;
-  return <Arena engine={engine} snap={snap} />;
+  useAchievements(GAME, ACHIEVEMENTS, snap);
+  return (
+    <>
+      {snap.phase === "title" ? <Title engine={engine} /> : <Arena engine={engine} snap={snap} />}
+      <Progress game={GAME} achievements={ACHIEVEMENTS} shortcuts={SHORTCUTS} />
+    </>
+  );
 }
 
-function Title({ onStart }: { onStart: (mission: Mission | null) => void }) {
+const SHORTCUTS: [string, string][] = [
+  ["P", "Pause or resume"],
+  ["G", "Finish generation"],
+  ["1 – 4", "Change speed"],
+  ["C", "Challenge champion"],
+];
+
+function Title({ engine }: { engine: EvolutionEngine }) {
+  const isClient = useIsClient();
+  const shared = decodeChallenge(useQuery());
+  const saved = useStored(RUN, parseSavedRun);
+  const bests = [useBestScore("evolution:foragers")[0], useBestScore("evolution:hunted")[0]];
+  const next = bests[0] === 0 ? MISSIONS[0] : bests[1] === 0 ? MISSIONS[1] : MISSIONS[2];
+  const savedMission = saved && missionById(saved.mission, saved.seed);
   return (
     <TitleScreen
       game={GAMES.evolution}
+      play={{ label: `Play ${next.title}`, onClick: () => engine.start(next) }}
+      extra={
+        <>
+          {saved && (
+            <Button onClick={() => engine.restore(saved)}>
+              Continue {runName(savedMission)}, generation {saved.generation}
+            </Button>
+          )}
+          {shared && (
+            <Button onClick={() => engine.start(shared.mission, shared.seed, shared.settings)}>
+              Play shared {runName(shared.mission)}, seed {shared.seed}
+            </Button>
+          )}
+        </>
+      }
       steps={[
         "Watch a generation. Each creature gets 10 points per food eaten plus 1 per second survived. The fittest become parents.",
         "Tune mutation rate and population, and drop food where it helps. Reach the target average before generations run out.",
@@ -54,9 +113,19 @@ function Title({ onStart }: { onStart: (mission: Mission | null) => void }) {
     >
       <div className="grid gap-3 sm:grid-cols-2">
         {MISSIONS.map((m) => (
-          <MissionCard key={m.id} mission={m} onStart={() => onStart(m)} />
+          <MissionCard key={m.id} mission={m} onStart={() => engine.start(m)} />
         ))}
-        <StartCard title="Sandbox" detail="No goal. Every setting is yours." onClick={() => onStart(null)} />
+        <StartCard title="Sandbox" detail="No goal. Every setting is yours." onClick={() => engine.start(null)} />
+        {isClient && (
+          <StartCard
+            title="Daily challenge"
+            detail="Hunted with a seed that changes every day, the same for everyone."
+            onClick={() => {
+              const { mission, seed, settings } = dailyChallenge();
+              engine.start(mission, seed, settings);
+            }}
+          />
+        )}
       </div>
     </TitleScreen>
   );
@@ -74,6 +143,22 @@ function MissionCard({ mission, onStart }: { mission: Mission; onStart: () => vo
   );
 }
 
+/** How the last generation compared with the one before it. */
+function trend({ average }: Snapshot): string {
+  const last = average.at(-1);
+  const before = average.at(-2);
+  if (last === undefined) return "";
+  if (before === undefined) return `Generation 1 averaged ${last.toFixed(1)}. `;
+  const change = last - before;
+  return `Generation ${average.length} averaged ${last.toFixed(1)}, ${change >= 0 ? "up" : "down"} ${Math.abs(change).toFixed(1)}. `;
+}
+
+function liveSummary(snap: Snapshot): string {
+  const { duel } = snap;
+  if (!duel) return snap.paused ? "Paused" : trend(snap);
+  return duel.waiting ? "Duel ready. Steer to begin." : `You ate ${duel.player.food}. Champion ate ${duel.rival.food}.`;
+}
+
 function Arena({ engine, snap }: { engine: EvolutionEngine; snap: Snapshot }) {
   const arena = useSurface(WIDTH, HEIGHT);
   const brain = useSurface(BRAIN_WIDTH, BRAIN_HEIGHT);
@@ -87,7 +172,38 @@ function Arena({ engine, snap }: { engine: EvolutionEngine; snap: Snapshot }) {
 
   useEffect(() => {
     if (snap.phase === "won") submitBest(snap.score);
+    if (snap.phase === "won" || snap.phase === "lost") remove(RUN);
   }, [snap.phase, snap.score, submitBest]);
+  const won = snap.phase === "won";
+  useRunEnd(
+    GAME,
+    won || snap.phase === "lost"
+      ? {
+          run: snap.run,
+          title: `${runName(snap.mission)}, ${won ? "won" : "not solved"}`,
+          score: won ? snap.score : null,
+          won,
+        }
+      : null,
+  );
+
+  const persist = () => {
+    const run = engine.save();
+    if (run) save(RUN, run);
+  };
+  useAutosave(persist, snap.phase === "evolve");
+
+  const eaten = snap.duel?.player.food ?? 0;
+  useEffect(() => {
+    if (eaten > 0) playSound("eat");
+  }, [eaten]);
+
+  useShortcuts({
+    p: !over && (() => engine.setPaused(!snap.paused)),
+    g: snap.phase === "evolve" && (() => engine.skipGeneration()),
+    c: !dueling && snap.champion !== null && (() => engine.startDuel()),
+    ...Object.fromEntries(SPEEDS.map((speed, i) => [i + 1, !inDuel && (() => engine.setSpeed(speed))])),
+  });
 
   // Duel keys are held, so listen on the window for release outside the canvas.
   useEffect(() => {
@@ -129,7 +245,7 @@ function Arena({ engine, snap }: { engine: EvolutionEngine; snap: Snapshot }) {
     engine.setPilot(dx === 0 && dy === 0 ? null : Math.atan2(dy, dx));
   };
 
-  useAutoPause(() => engine.setPaused(true));
+  const away = useAutoPause(snap.active, () => engine.setPaused(true));
   useAnimation({
     active: snap.active,
     surfaces: [arena, brain],
@@ -152,13 +268,10 @@ function Arena({ engine, snap }: { engine: EvolutionEngine; snap: Snapshot }) {
   };
 
   const onPointerDown = (e: PointerEvent<HTMLCanvasElement>) => {
+    if (!dueling) return;
     const p = pointerPosition(e, WIDTH, HEIGHT);
-    if (dueling) {
-      e.currentTarget.setPointerCapture(e.pointerId);
-      pointer.current = p;
-    } else {
-      act(p.x, p.y);
-    }
+    e.currentTarget.setPointerCapture(e.pointerId);
+    pointer.current = p;
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLCanvasElement>) => {
@@ -199,6 +312,29 @@ function Arena({ engine, snap }: { engine: EvolutionEngine; snap: Snapshot }) {
           </StatRow>
         )}
 
+        <Coach
+          game={GAME}
+          id="evolve"
+          steps={[
+            {
+              text: "These creatures steer with random brains. Click or tap an empty spot in the arena to drop food for them.",
+              done: snap.dropsUsed > 0 || snap.generation > 1,
+            },
+            {
+              text: "The best eaters become parents of the next generation. Choose 16x under Simulation speed to see it happen.",
+              done: snap.speed >= 16 || snap.generation > 3,
+            },
+            {
+              text: snap.mission
+                ? `Watch the blue average line climb. Reach ${snap.mission.target} to win. If it stalls, try another mutation rate.`
+                : "Watch the blue average line climb, then try another mutation rate.",
+              done: snap.generation > 4 || over,
+            },
+            { text: "Think you can do better? Press Duel the champion and steer one yourself.", done: inDuel },
+          ]}
+        />
+        <LiveText text={liveSummary(snap)} />
+
         <div className="relative">
           <Canvas
             surface={arena}
@@ -209,7 +345,14 @@ function Arena({ engine, snap }: { engine: EvolutionEngine; snap: Snapshot }) {
                 ? "Duel arena. Steer the white creature with the arrow keys."
                 : "Evolution arena. Arrow keys move the cursor. Enter drops food, or watches the creature under the cursor."
             }
-            className="block aspect-[900/560] w-full touch-none rounded-lg border border-line bg-panel"
+            className={`block aspect-[900/560] w-full rounded-lg border border-line bg-panel ${
+              // Swiping scrolls the page, except in a duel, where it steers.
+              dueling ? "touch-none" : "cursor-crosshair touch-manipulation"
+            }`}
+            onClick={(e) => {
+              const p = pointerPosition(e, WIDTH, HEIGHT);
+              if (!inDuel) act(p.x, p.y);
+            }}
             onPointerDown={onPointerDown}
             onPointerMove={(e) => {
               if (pointer.current) pointer.current = pointerPosition(e, WIDTH, HEIGHT);
@@ -219,16 +362,9 @@ function Arena({ engine, snap }: { engine: EvolutionEngine; snap: Snapshot }) {
             onKeyDown={onKeyDown}
             onBlur={() => setCursor(null)}
           />
-          {snap.paused && !over && (
-            <p className="pointer-events-none absolute left-3 top-3 rounded-md bg-raised px-3 py-1.5 text-sm font-semibold">
-              Paused
-            </p>
-          )}
-          {snap.duel?.waiting && !snap.paused && (
-            <p className="pointer-events-none absolute left-3 top-3 rounded-md bg-raised px-3 py-1.5 text-sm font-semibold">
-              Steer to begin
-            </p>
-          )}
+          {snap.paused && !over && <Badge>{away ? "Paused while you were away" : "Paused"}</Badge>}
+          {snap.skipping && <Badge>Computing generation {snap.generation}</Badge>}
+          {snap.duel?.waiting && !snap.paused && <Badge>Steer to begin</Badge>}
         </div>
 
         {over && <Results engine={engine} snap={snap} />}
@@ -245,7 +381,9 @@ function Arena({ engine, snap }: { engine: EvolutionEngine; snap: Snapshot }) {
             <>
               {!over && (
                 <>
-                  <Button onClick={() => engine.skipGeneration()}>Step one generation</Button>
+                  <Button disabled={snap.skipping} onClick={() => engine.skipGeneration()}>
+                    Step one generation
+                  </Button>
                   <Button disabled={!snap.champion} onClick={() => engine.startDuel()}>
                     Duel the champion
                   </Button>
@@ -254,7 +392,14 @@ function Arena({ engine, snap }: { engine: EvolutionEngine; snap: Snapshot }) {
               <Button onClick={() => engine.reset()}>Reset</Button>
             </>
           )}
-          <Button variant="quiet" className="ml-auto" onClick={() => engine.toTitle()}>
+          <Button
+            variant="quiet"
+            className="ml-auto"
+            onClick={() => {
+              persist();
+              engine.toTitle();
+            }}
+          >
             Change mission
           </Button>
         </div>
@@ -262,7 +407,7 @@ function Arena({ engine, snap }: { engine: EvolutionEngine; snap: Snapshot }) {
           <p className="text-sm text-muted">
             {inDuel
               ? `Eat more than the champion in ${DUEL_SECONDS} seconds. The ring around each creature is its energy.`
-              : `Click the arena to drop food (${snap.drops} of ${DROPS_PER_GENERATION} left this generation), or click a creature to watch it.`}
+              : `${trend(snap)}Click or tap the arena to drop food (${snap.drops} of ${DROPS_PER_GENERATION} left this generation), or a creature to watch it.`}
           </p>
         )}
 
@@ -317,6 +462,7 @@ function Arena({ engine, snap }: { engine: EvolutionEngine; snap: Snapshot }) {
                 onChange={(predators) => engine.configure({ predators })}
               />
               <SeedForm key={snap.seed} seed={snap.seed} onApply={(seed) => engine.reset(seed)} />
+              <CopyButton label="Copy link to this setup" text={() => shareLink(snap)} />
             </div>
           </Panel>
         )}
@@ -448,7 +594,7 @@ function Results({ engine, snap }: { engine: EvolutionEngine; snap: Snapshot }) 
   }
   if (!mission) return null;
   const average = snap.average[snap.average.length - 1];
-  const next = MISSIONS[MISSIONS.findIndex((m) => m.id === mission.id) + 1];
+  const next = nextMission(mission.id);
   const won = snap.phase === "won";
   return (
     <ResultCard
@@ -468,13 +614,24 @@ function Results({ engine, snap }: { engine: EvolutionEngine; snap: Snapshot }) 
           )}
           <Button onClick={() => engine.startDuel()}>Duel the champion</Button>
           <Button onClick={() => engine.continueFreely()}>Keep evolving</Button>
+          <CopyButton
+            label="Copy result"
+            text={() =>
+              `Evolution Arena, ${mission.title}: ${
+                won
+                  ? `${snap.score} points, won in generation ${snap.generation} of ${mission.limit}`
+                  : `not solved in ${mission.limit} generations`
+              }. Average fitness ${average.toFixed(1)}, seed ${snap.seed}. ${shareLink(snap)}`
+            }
+          />
         </>
       }
     >
       {won ? (
         <p>
           Generation {snap.generation} averaged {average.toFixed(1)}, past the target of {mission.target}. You had{" "}
-          {mission.limit - snap.generation} generations to spare.
+          {mission.limit - snap.generation} generations to spare: 1000 points for winning and 100 for each spare
+          generation.
         </p>
       ) : (
         <p>

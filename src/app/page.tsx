@@ -1,5 +1,6 @@
 import Link from "next/link";
 import type { CSSProperties } from "react";
+import { EraseData } from "@/components/Play";
 import { GAMES } from "@/lib/games";
 
 export default function Home() {
@@ -28,8 +29,12 @@ export default function Home() {
         ))}
       </ul>
       <p className="mt-8 text-sm text-muted">
-        Written in TypeScript without any machine-learning library. Works with mouse, keyboard, and touch.
+        Written in TypeScript without any machine-learning library. Works with mouse, keyboard, and touch. Scores and
+        saved games stay in this browser and are never sent anywhere.
       </p>
+      <div className="mt-6">
+        <EraseData label="Erase all saved data" />
+      </div>
     </main>
   );
 }

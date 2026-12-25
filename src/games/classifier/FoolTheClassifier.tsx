@@ -10,9 +10,14 @@ import {
 } from "react";
 import { Canvas } from "@/components/Canvas";
 import { StartCard, TitleScreen } from "@/components/GameShell";
+import { Badge, Coach, CopyButton, LiveText, Progress } from "@/components/Play";
 import { Button, Choice, Meter, Panel, ResultCard, Stat, StatRow, Toggle } from "@/components/ui";
 import { GAMES } from "@/lib/games";
-import { pointerPosition, useAnimation, useAutoPause, useBestScore, useSurface } from "@/lib/hooks";
+import { pointerPosition, useAnimation, useAutoPause, useShortcuts, useSurface } from "@/lib/hooks";
+import { useAchievements, useProfile, useRunEnd } from "@/lib/profile";
+import { playSound } from "@/lib/sound";
+import { remove, save, useBestScore, useStored } from "@/lib/storage";
+import { ACHIEVEMENTS } from "./achievements";
 import {
   ClassifierEngine,
   DIGITS_PER_LEVEL,
@@ -21,6 +26,7 @@ import {
   FOOL_LEVELS,
   LOCK_CONFIDENCE,
   MAX_MISSES,
+  parseSavedGame,
   type Snapshot,
   type Tool,
 } from "./engine";
@@ -41,19 +47,45 @@ const ARROWS: Record<string, [number, number]> = {
   ArrowRight: [1, 0],
 };
 
+const GAME = "classifier";
+const RUN = "classifier:run";
+const SHORTCUTS: [string, string][] = [
+  ["P", "Pause or resume"],
+  ["U", "Undo"],
+  ["S", "Use a sample"],
+  ["W", "Show weak spots"],
+];
+
 export function FoolTheClassifier() {
   const [engine] = useState(() => new ClassifierEngine());
   const snap = useSyncExternalStore(engine.subscribe, engine.getSnapshot, engine.getSnapshot);
-  if (snap.phase === "title") return <Title engine={engine} />;
-  return <Studio engine={engine} snap={snap} />;
+  useAchievements(GAME, ACHIEVEMENTS, snap);
+  return (
+    <>
+      {snap.phase === "title" ? <Title engine={engine} /> : <Studio engine={engine} snap={snap} />}
+      <Progress game={GAME} achievements={ACHIEVEMENTS} shortcuts={SHORTCUTS} />
+    </>
+  );
 }
 
 function Title({ engine }: { engine: ClassifierEngine }) {
   const [bestDraw] = useBestScore("classifier:draw");
   const [bestFool] = useBestScore("classifier:fool");
+  const [{ coached }] = useProfile(GAME);
+  const saved = useStored(RUN, parseSavedGame);
+  const draw = () => engine.startDraw(!coached.includes("draw"));
+  const fool = () => engine.startFool();
   return (
     <TitleScreen
       game={GAMES.classifier}
+      play={bestDraw === 0 ? { label: "Play Draw mode", onClick: draw } : { label: "Play Fool mode", onClick: fool }}
+      extra={
+        saved && (
+          <Button onClick={() => engine.restore(saved)}>
+            Continue {saved.mode === "draw" ? "Draw" : "Fool"} mode, level {saved.level + 1}, {saved.score} points
+          </Button>
+        )
+      }
       steps={[
         "In Draw mode, write the digit you are asked for before time runs out. Watch the bars: they are the network's live opinion.",
         "In Fool mode, start from a digit it reads correctly and add or erase a little ink until it sees the target digit instead.",
@@ -65,13 +97,13 @@ function Title({ engine }: { engine: ClassifierEngine }) {
           title="Draw mode"
           detail={`${DRAW_LEVELS.length} levels of ${DIGITS_PER_LEVEL} digits. ${MAX_MISSES} misses end the run.`}
           best={bestDraw}
-          onClick={() => engine.startDraw()}
+          onClick={draw}
         />
         <StartCard
           title="Fool mode"
           detail={`${FOOL_LEVELS.length} attacks with a limited ink budget.`}
           best={bestFool}
-          onClick={() => engine.startFool()}
+          onClick={fool}
         />
       </div>
     </TitleScreen>
@@ -87,6 +119,30 @@ function Studio({ engine, snap }: { engine: ClassifierEngine; snap: Snapshot }) 
   useEffect(() => {
     if (snap.score > 0) (inDraw ? submitDraw : submitFool)(snap.score);
   }, [inDraw, snap.score, submitDraw, submitFool]);
+
+  const over = phase === "drawOver" || phase === "foolOver";
+  useRunEnd(
+    GAME,
+    over
+      ? {
+          run: snap.run,
+          title: inDraw ? `Draw mode, ${snap.drawn} digits` : "Fool mode, every level",
+          score: snap.score,
+          won: !inDraw || snap.misses < MAX_MISSES,
+        }
+      : null,
+  );
+  // Progress is saved whenever a new digit or level begins.
+  useEffect(() => {
+    const game = engine.save();
+    if (game) save(RUN, game);
+    else if (over) remove(RUN);
+  }, [engine, phase, over, snap.level, snap.run]);
+  const passed = phase === "drawResult" || phase === "fooled" ? snap.verdict?.passed : undefined;
+  useEffect(() => {
+    if (passed !== undefined) playSound(passed ? "eat" : "lose");
+  }, [passed]);
+  const { digit, confidence } = snap.prediction;
 
   const level = FOOL_LEVELS[snap.level];
   const rule = DRAW_LEVELS[snap.level];
@@ -127,8 +183,53 @@ function Studio({ engine, snap }: { engine: ClassifierEngine; snap: Snapshot }) 
         </StatRow>
         <p className="text-xl font-semibold">{instruction}</p>
         <div className="mx-auto max-w-[34rem] space-y-4">
+          <Coach
+            key={inDraw ? "draw" : "fool"}
+            game={GAME}
+            id={inDraw ? "draw" : "fool"}
+            steps={
+              inDraw
+                ? [
+                    {
+                      text: `Draw a big ${snap.asked} on the canvas. The clock starts when you do.`,
+                      done: digit !== null || phase !== "draw",
+                    },
+                    {
+                      text: `Watch the bars. Submit once ${snap.asked} leads with ${percent(rule.confidence)} or more.`,
+                      done: phase !== "draw",
+                    },
+                  ]
+                : [
+                    {
+                      text: `Draw a ${level.from} the network can read, or use a sample.`,
+                      done: (digit === level.from && confidence >= LOCK_CONFIDENCE) || phase !== "setup",
+                    },
+                    { text: "It reads your digit. Press Start attack.", done: phase !== "setup" },
+                    {
+                      text: `Now add a little ink to push it toward ${level.to}. The weak spots switch shows where it helps most.`,
+                      done: snap.cost > 0 || phase === "fooled",
+                    },
+                    {
+                      text: `Keep going until ${level.to} leads with ${percent(FOOL_CONFIDENCE)}. Undo anything that does not help.`,
+                      done: phase === "fooled" || phase === "foolOver",
+                    },
+                  ]
+            }
+          />
+          <LiveText text={digit === null ? "" : `The network sees ${digit}, ${percent(confidence)} confident.`} />
           {phase === "attack" && <Tools engine={engine} snap={snap} />}
           <Paper engine={engine} snap={snap} />
+          {/* On narrow screens the full panel is below the fold, so repeat its verdict here. */}
+          <p className="text-sm text-muted lg:hidden">
+            {digit === null ? (
+              "The network sees nothing yet."
+            ) : (
+              <>
+                The network sees <span className="font-mono text-lg text-ink">{digit}</span>, {measured(confidence)}{" "}
+                confident.
+              </>
+            )}
+          </p>
           {phase === "draw" && (
             <Meter label="Time left" value={snap.timeLeft / rule.seconds} text={`${snap.timeLeft.toFixed(1)}s`} />
           )}
@@ -158,8 +259,13 @@ function Paper({ engine, snap }: { engine: ClassifierEngine; snap: Snapshot }) {
   const paper = useSurface(CANVAS_SIZE, CANVAS_SIZE);
   const [cursor, setCursor] = useState<Point | null>(null);
 
-  useAutoPause(() => {
-    if (engine.canEdit) engine.setPaused(true);
+  const canPause = !snap.paused && (snap.phase === "draw" || snap.phase === "setup" || snap.phase === "attack");
+  const away = useAutoPause(canPause, () => engine.setPaused(true));
+  useShortcuts({
+    p: (canPause || snap.paused) && (() => engine.setPaused(!snap.paused)),
+    u: snap.canUndo && (() => engine.undo()),
+    s: snap.phase === "setup" && (() => engine.useSample()),
+    w: snap.phase === "attack" && (() => engine.setHint(!snap.hint)),
   });
   useAnimation({
     active: snap.active,
@@ -244,11 +350,8 @@ function Paper({ engine, snap }: { engine: ClassifierEngine; snap: Snapshot }) {
           setCursor(null);
         }}
       />
-      {snap.paused && (
-        <p className="pointer-events-none absolute left-3 top-3 rounded-md bg-raised px-3 py-1.5 text-sm font-semibold">
-          Paused
-        </p>
-      )}
+      {snap.paused && <Badge>{away ? "Paused while you were away" : "Paused"}</Badge>}
+      {snap.waiting && !snap.paused && <Badge>Clock starts when you draw</Badge>}
     </div>
   );
 }
@@ -400,6 +503,14 @@ function Opinion({ snap, highlight }: { snap: Snapshot; highlight: number }) {
   );
 }
 
+function resultText(snap: Snapshot): string {
+  const mode =
+    snap.phase === "drawOver"
+      ? `Draw mode, ${snap.drawn} digits read`
+      : `Fool mode, all ${FOOL_LEVELS.length} levels fooled`;
+  return `Fool the Classifier, ${mode}: ${snap.score} points, best streak ${snap.bestStreak}. ${window.location.origin}${window.location.pathname}`;
+}
+
 function Results({ engine, snap }: { engine: ClassifierEngine; snap: Snapshot }) {
   const { verdict: v, phase } = snap;
   if (!v) return null;
@@ -423,9 +534,12 @@ function Results({ engine, snap }: { engine: ClassifierEngine; snap: Snapshot })
         }
         actions={
           over ? (
-            <Button variant="primary" onClick={() => engine.startDraw()}>
-              Play again
-            </Button>
+            <>
+              <Button variant="primary" onClick={() => engine.startDraw()}>
+                Play again
+              </Button>
+              <CopyButton label="Copy result" text={() => resultText(snap)} />
+            </>
           ) : (
             <Button variant="primary" onClick={() => engine.nextDigit()}>
               Next digit
@@ -436,6 +550,15 @@ function Results({ engine, snap }: { engine: ClassifierEngine; snap: Snapshot })
         <p>
           You were asked for a {v.asked}. {saw}
         </p>
+        {v.passed ? (
+          <p>
+            +{v.points}: {v.reason}.
+          </p>
+        ) : (
+          <p>
+            It needed to read {v.asked} with at least {percent(DRAW_LEVELS[snap.level].confidence)} confidence.
+          </p>
+        )}
         {over && (
           <p>
             {snap.drawn} digits drawn, best streak {snap.bestStreak}.
@@ -452,9 +575,12 @@ function Results({ engine, snap }: { engine: ClassifierEngine; snap: Snapshot })
       title={phase === "foolOver" ? `Every level fooled: ${snap.score} points` : `Fooled: +${v.points} points`}
       actions={
         phase === "foolOver" ? (
-          <Button variant="primary" onClick={() => engine.startFool()}>
-            Play again
-          </Button>
+          <>
+            <Button variant="primary" onClick={() => engine.startFool()}>
+              Play again
+            </Button>
+            <CopyButton label="Copy result" text={() => resultText(snap)} />
+          </>
         ) : (
           <Button variant="primary" onClick={() => engine.nextLevel()}>
             Next level
@@ -465,6 +591,9 @@ function Results({ engine, snap }: { engine: ClassifierEngine; snap: Snapshot })
       <p>
         The network now reads your {from} as a {v.digit} at {measured(v.confidence)}. You used {spent(snap.cost)} of the{" "}
         {percent(budget)} budget. Can you still read the {from}?
+      </p>
+      <p>
+        +{v.points}: {v.reason}.
       </p>
     </ResultCard>
   );

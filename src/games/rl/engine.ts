@@ -1,5 +1,6 @@
 import { createRng, randomSeed, type Rng } from "@/lib/rng";
 import { Store } from "@/lib/store";
+import { packFloats, unpackFloats } from "@/lib/validate";
 import {
   HEIGHT,
   mazeProblem,
@@ -12,6 +13,8 @@ import {
   type Mission,
 } from "./maze";
 import { decayEpsilon, Environment, EPSILON_START, QTable, type Outcome } from "./qlearning";
+import { missionById, type SavedTraining } from "./save";
+import { decodeMaze, encodeMaze, randomMaze, type SharedMaze } from "./share";
 
 export interface Settings {
   /** Learning rate. */
@@ -37,6 +40,8 @@ const HISTORY = 2000;
 export type Phase = "title" | "edit" | "train" | "rescue" | "result";
 
 export interface Snapshot {
+  /** Counts training runs, so the page can tell a new one from the last. */
+  run: number;
   phase: Phase;
   running: boolean;
   mission: Mission | null;
@@ -59,9 +64,12 @@ export interface Snapshot {
   notice: string;
 }
 
+/** Up to 500 points for training episodes left unused. */
+export const thriftPoints = (limit: number, used: number) => Math.round(500 * Math.max(0, 1 - used / limit));
+
 /** 500 for the rescue, up to 500 for unused training, and 150 per reward collected. */
 export const rescueScore = (limit: number, used: number, collected: number) =>
-  500 + Math.round(500 * Math.max(0, 1 - used / limit)) + 150 * collected;
+  500 + thriftPoints(limit, used) + 150 * collected;
 
 const blankMaze = (): Maze => {
   const maze = parseMaze(Array.from({ length: HEIGHT }, () => ".".repeat(WIDTH)));
@@ -81,6 +89,7 @@ export class RescueEngine extends Store<Snapshot> {
   trail: number[] = [];
   private rng: Rng;
   private phase: Phase = "title";
+  private run = 0;
   private running = false;
   private mission: Mission | null = null;
   private settings = { ...DEFAULTS };
@@ -110,6 +119,7 @@ export class RescueEngine extends Store<Snapshot> {
 
   protected snapshot(): Snapshot {
     return {
+      run: this.run,
       phase: this.phase,
       running: this.running,
       mission: this.mission,
@@ -164,10 +174,62 @@ export class RescueEngine extends Store<Snapshot> {
     this.publish();
   }
 
+  /** Opens a shared maze in the editor, with the settings it came with. */
+  open({ maze, settings }: SharedMaze) {
+    this.settings = { ...settings };
+    this.useMaze(maze);
+  }
+
+  /** Puts a finished maze in the editor. */
+  useMaze(maze: Maze) {
+    this.maze = maze;
+    this.edit(true);
+  }
+
+  randomize() {
+    this.useMaze(randomMaze(randomSeed()));
+  }
+
+  /** Training as of now, or null if nothing was learned yet or training is over. */
+  save(): SavedTraining | null {
+    if (this.phase !== "train" || this.episode === 0) return null;
+    const { mission } = this;
+    return {
+      mission: mission && (mission.id === "daily" ? mission.title.replace("Daily maze ", "daily-") : mission.id),
+      maze: encodeMaze(this.maze),
+      settings: this.settings,
+      speed: this.speed,
+      episode: this.episode,
+      epsilon: this.epsilon,
+      outcomes: this.outcomes.slice(),
+      returns: packFloats(Float64Array.from(this.returns)),
+      averages: packFloats(Float64Array.from(this.averages)),
+      q: packFloats(this.q.values),
+    };
+  }
+
+  /** Continues training accepted by `parseTraining`, paused at the start of an episode. */
+  restore(saved: SavedTraining) {
+    this.mission = missionById(saved.mission);
+    this.maze = decodeMaze(saved.maze)!;
+    this.phase = "train";
+    this.forget();
+    this.settings = { ...saved.settings };
+    this.speed = saved.speed;
+    this.episode = saved.episode;
+    this.epsilon = saved.epsilon;
+    this.outcomes = saved.outcomes.slice(-WINDOW);
+    this.returns = [...unpackFloats(saved.returns)!];
+    this.averages = [...unpackFloats(saved.averages)!];
+    this.q.values.set(unpackFloats(saved.q)!);
+    this.publish();
+  }
+
   toTitle() {
     this.phase = "title";
     this.mission = null;
     this.settings = { ...DEFAULTS };
+    this.speed = 60;
     this.forget();
     this.publish();
   }
@@ -180,6 +242,7 @@ export class RescueEngine extends Store<Snapshot> {
   }
 
   private forget() {
+    this.run++;
     this.rng = this.reseed();
     this.env = new Environment(this.maze);
     this.q = new QTable(this.env.states);

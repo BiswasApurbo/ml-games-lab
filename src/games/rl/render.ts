@@ -96,6 +96,19 @@ function drawHeatmap(ctx: CanvasRenderingContext2D, engine: RescueEngine) {
     ctx.globalAlpha = 0.12 + 0.6 * (Math.abs(best[i]) / scale);
     ctx.fillStyle = best[i] >= 0 ? "#3987e5" : "#d97a2b";
     ctx.fillRect(x - CELL / 2 + 1, y - CELL / 2 + 1, CELL - 2, CELL - 2);
+    if (best[i] < 0) {
+      // Stripes mark bad cells, so the map does not depend on telling colours apart.
+      ctx.globalAlpha = 0.5;
+      ctx.strokeStyle = PAPER;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      for (let d = 15; d < 2 * CELL; d += 15) {
+        const over = Math.max(0, d - (CELL - 2));
+        ctx.moveTo(x - CELL / 2 + 1 + over, y - CELL / 2 + 1 + d - over);
+        ctx.lineTo(x - CELL / 2 + 1 + d - over, y - CELL / 2 + 1 + over);
+      }
+      ctx.stroke();
+    }
     ctx.globalAlpha = 0.9;
     const [dx, dy] = MOVES[values.indexOf(best[i])];
     const cx = x + dx * 21;

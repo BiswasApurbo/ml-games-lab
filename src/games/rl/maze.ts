@@ -17,6 +17,17 @@ export function parseMaze(rows: string[]): Maze {
   return { width: rows[0].length, height: rows.length, cells: rows.flatMap((row) => [...row].map((c) => SYMBOLS[c])) };
 }
 
+/** The inverse of parseMaze. */
+export function mazeRows(maze: Maze): string[] {
+  const symbol = (cell: Cell) => Object.keys(SYMBOLS).find((s) => SYMBOLS[s] === cell)!;
+  return Array.from({ length: maze.height }, (_, y) =>
+    maze.cells
+      .slice(y * maze.width, (y + 1) * maze.width)
+      .map(symbol)
+      .join(""),
+  );
+}
+
 export interface Mission {
   id: string;
   title: string;
@@ -98,16 +109,19 @@ export function step(maze: Maze, cell: number, action: number): number {
   return maze.cells[next] === "wall" ? cell : next;
 }
 
-/** Fewest moves from start to goal without touching a wall or trap, or null. */
-export function shortestPath(maze: Maze): number | null {
+/**
+ * Fewest moves from the start to a cell (the goal by default) without touching a
+ * wall or trap, or null. Reaching the goal ends an episode, so no path leads through it.
+ */
+export function shortestPath(maze: Maze, target = maze.cells.indexOf("goal")): number | null {
   const start = maze.cells.indexOf("start");
-  const goal = maze.cells.indexOf("goal");
-  if (start < 0 || goal < 0) return null;
+  if (start < 0 || target < 0) return null;
   const distance = new Map([[start, 0]]);
   const queue = [start];
   for (const cell of queue) {
     const d = distance.get(cell)!;
-    if (cell === goal) return d;
+    if (cell === target) return d;
+    if (maze.cells[cell] === "goal") continue;
     for (let a = 0; a < ACTIONS; a++) {
       const next = step(maze, cell, a);
       if (!distance.has(next) && maze.cells[next] !== "trap") {
@@ -118,6 +132,12 @@ export function shortestPath(maze: Maze): number | null {
   }
   return null;
 }
+
+/** The mission after this one, if there is one. */
+export const nextMission = (id: string): Mission | undefined => {
+  const index = MISSIONS.findIndex((m) => m.id === id);
+  return index < 0 ? undefined : MISSIONS[index + 1];
+};
 
 /** Why this maze cannot be trained on, or null if it is fine. */
 export function mazeProblem(maze: Maze): string | null {
