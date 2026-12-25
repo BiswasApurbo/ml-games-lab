@@ -1,0 +1,47 @@
+[
+  {
+    "title": "Evolution Arena",
+    "slug": "evolution-arena",
+    "description": "Breed creatures with neural-network brains using a genetic algorithm, then duel your own champion.",
+    "techStack": ["TypeScript", "Next.js", "React", "Tailwind CSS", "Canvas", "Vitest"],
+    "route": "/games/evolution-arena",
+    "repository": "https://github.com/BiswasApurbo/ml-games-lab",
+    "features": [
+      "Neural network, selection, crossover, and mutation written from scratch",
+      "Three missions with target fitness and a generation limit, plus a sandbox",
+      "Steer a creature yourself in a 30-second duel against the best evolved brain",
+      "Live network diagram and best and average fitness chart",
+      "Seeded runs that can be replayed exactly"
+    ]
+  },
+  {
+    "title": "Fool the Classifier",
+    "slug": "fool-the-classifier",
+    "description": "Draw digits for a small neural network, then trick it into misreading them on a tight ink budget.",
+    "techStack": ["TypeScript", "Next.js", "React", "Tailwind CSS", "Canvas", "Vitest"],
+    "route": "/games/fool-the-classifier",
+    "repository": "https://github.com/BiswasApurbo/ml-games-lab",
+    "features": [
+      "Multilayer perceptron with its own TypeScript training script, 96.7% accurate on 1,496 held-out MNIST digits",
+      "Live confidence for all ten digits as you draw",
+      "Eight adversarial levels with a measured change budget",
+      "Gradient hint showing which pixels sway the network most",
+      "Mouse, touch, and keyboard drawing with undo"
+    ]
+  },
+  {
+    "title": "RL Rescue",
+    "slug": "rl-rescue",
+    "description": "Tune and train a Q-learning robot in a maze, then send it on one rescue run with no more practice.",
+    "techStack": ["TypeScript", "Next.js", "React", "Tailwind CSS", "Canvas", "Vitest"],
+    "route": "/games/rl-rescue",
+    "repository": "https://github.com/BiswasApurbo/ml-games-lab",
+    "features": [
+      "Tabular Q-learning running live, with adjustable learning rate, discount, and epsilon decay",
+      "Heatmap of learned values and preferred moves",
+      "Three preset mazes with limited training episodes",
+      "Maze editor with walls, traps, and supplies",
+      "Unreachable mazes detected before training"
+    ]
+  }
+]
