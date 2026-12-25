@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useState } from "react";
 
 export interface Series {
   label: string;
@@ -8,9 +8,20 @@ export interface Series {
   values: readonly number[];
 }
 
-const W = 340;
-const H = 170;
+const H = 180;
 const PAD = { left: 40, right: 10, top: 10, bottom: 24 };
+
+/** Tracks an element's width, so chart text keeps its size at any width. */
+function useWidth(initial: number) {
+  const [width, setWidth] = useState(initial);
+  const ref = useCallback((node: Element | null) => {
+    if (!node) return;
+    const observer = new ResizeObserver(([entry]) => setWidth(Math.max(200, Math.round(entry.contentRect.width))));
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  return [ref, width] as const;
+}
 
 /** A round step giving roughly `count` ticks across `span`. */
 export function niceStep(span: number, count: number): number {
@@ -40,12 +51,13 @@ export function LineChart({
   goal?: { value: number; label: string };
   empty: string;
 }) {
+  const [ref, W] = useWidth(340);
   const [hover, setHover] = useState<number | null>(null);
   const n = Math.max(...series.map((s) => s.values.length));
 
   if (n === 0) {
     return (
-      <p className="flex aspect-[2/1] items-center justify-center rounded-md border border-dashed border-line px-6 text-center text-sm text-muted">
+      <p className="flex h-44 items-center justify-center rounded-md border border-dashed border-line px-6 text-center text-sm text-muted">
         {empty}
       </p>
     );
@@ -69,7 +81,8 @@ export function LineChart({
   const stride = Math.max(1, Math.ceil(n / 300));
   const path = (values: readonly number[]) => {
     let d = "";
-    for (let i = 0; i < values.length; i += stride) d += `${d ? "L" : "M"}${x(i).toFixed(1)} ${y(values[i]).toFixed(1)}`;
+    for (let i = 0; i < values.length; i += stride)
+      d += `${d ? "L" : "M"}${x(i).toFixed(1)} ${y(values[i]).toFixed(1)}`;
     const last = values.length - 1;
     if (last % stride !== 0) d += `L${x(last).toFixed(1)} ${y(values[last]).toFixed(1)}`;
     return d;
@@ -83,7 +96,7 @@ export function LineChart({
   };
 
   return (
-    <figure>
+    <figure ref={ref}>
       <figcaption className="mb-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
         <span className="font-mono tabular-nums">
           {xLabel} {at + firstX}
@@ -98,6 +111,7 @@ export function LineChart({
       </figcaption>
       <svg
         viewBox={`0 0 ${W} ${H}`}
+        height={H}
         className="block w-full"
         role="img"
         aria-label={`${series
@@ -143,7 +157,14 @@ export function LineChart({
           <g key={s.label}>
             <path d={path(s.values)} fill="none" stroke={s.color} strokeWidth="2" strokeLinejoin="round" />
             {at < s.values.length && (
-              <circle cx={x(at)} cy={y(s.values[at])} r="4" fill={s.color} stroke="var(--color-panel)" strokeWidth="2" />
+              <circle
+                cx={x(at)}
+                cy={y(s.values[at])}
+                r="4"
+                fill={s.color}
+                stroke="var(--color-panel)"
+                strokeWidth="2"
+              />
             )}
           </g>
         ))}

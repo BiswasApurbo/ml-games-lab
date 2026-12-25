@@ -8,7 +8,10 @@ export function GameShell({ game, children, notes }: { game: GameInfo; children:
     <div style={{ "--accent": game.accent } as CSSProperties}>
       <header className="border-b border-line">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-3 px-4 text-sm">
-          <Link href="/" className="inline-flex min-h-12 items-center text-muted underline-offset-4 hover:text-ink hover:underline">
+          <Link
+            href="/"
+            className="inline-flex min-h-12 items-center text-muted underline-offset-4 hover:text-ink hover:underline"
+          >
             ML Games Lab
           </Link>
           <span aria-hidden className="text-edge">
@@ -37,15 +40,7 @@ export function GameShell({ game, children, notes }: { game: GameInfo; children:
 }
 
 /** Title screen: what the game is, three steps to play, and ways to start. */
-export function TitleScreen({
-  game,
-  steps,
-  children,
-}: {
-  game: GameInfo;
-  steps: ReactNode[];
-  children: ReactNode;
-}) {
+export function TitleScreen({ game, steps, children }: { game: GameInfo; steps: ReactNode[]; children: ReactNode }) {
   return (
     <div className="mx-auto max-w-4xl py-6 sm:py-10">
       <p className="text-4xl font-bold tracking-tight text-balance sm:text-6xl">{game.title}</p>

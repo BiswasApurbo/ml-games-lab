@@ -7,8 +7,8 @@ export default function Home() {
     <main className="mx-auto max-w-5xl px-4 py-14 sm:py-24">
       <h1 className="text-5xl font-bold tracking-tight sm:text-7xl">ML Games Lab</h1>
       <p className="mt-5 max-w-2xl text-lg leading-relaxed text-muted">
-        Three games you win by understanding how a learning algorithm behaves. Every algorithm runs live in your browser,
-        and every number on screen is computed from what is actually happening.
+        Three games you win by understanding how a learning algorithm behaves. Every algorithm runs live in your
+        browser, and every number on screen is computed from what is actually happening.
       </p>
       <ul className="mt-14 border-b border-line">
         {Object.values(GAMES).map((game) => (

@@ -1,0 +1,442 @@
+import { createRng, type Rng } from "@/lib/rng";
+import { Store } from "@/lib/store";
+import { breed, describeBrain, diversity, randomGenome, type Genome } from "./genome";
+import {
+  createWorld,
+  dropFood,
+  fitnessOf,
+  isOver,
+  setFood,
+  setPredators,
+  steerToward,
+  STEP,
+  stepWorld,
+  type Creature,
+  type Steering,
+  type World,
+} from "./world";
+
+export interface Settings {
+  population: number;
+  mutation: number;
+  food: number;
+  predators: boolean;
+}
+
+export interface Mission {
+  id: string;
+  title: string;
+  brief: string;
+  food: number;
+  predators: boolean;
+  /** Average fitness one generation must reach. */
+  target: number;
+  /** Generations allowed. */
+  limit: number;
+}
+
+export const MISSIONS: Mission[] = [
+  {
+    id: "foragers",
+    title: "First Foragers",
+    brief: "Plenty of food, no predators",
+    food: 45,
+    predators: false,
+    target: 130,
+    limit: 15,
+  },
+  {
+    id: "hunted",
+    title: "Hunted",
+    brief: "Three predators join the arena",
+    food: 45,
+    predators: true,
+    target: 95,
+    limit: 15,
+  },
+  {
+    id: "lean",
+    title: "Lean Times",
+    brief: "Predators, and barely half the food",
+    food: 25,
+    predators: true,
+    target: 68,
+    limit: 18,
+  },
+];
+
+export const DEFAULTS: Settings = { population: 60, mutation: 0.08, food: 45, predators: false };
+export const DEFAULT_SEED = "darwin";
+export const GENERATION_SECONDS = 20;
+export const DUEL_SECONDS = 30;
+export const DROPS_PER_GENERATION = 5;
+export const SPEEDS = [1, 4, 16, 64];
+
+export type Phase = "title" | "evolve" | "won" | "lost" | "duel" | "duelOver";
+
+export interface Champion {
+  genome: Genome;
+  fitness: number;
+  food: number;
+  age: number;
+  generation: number;
+}
+
+interface CreatureView {
+  fitness: number;
+  food: number;
+  age: number;
+  energy: number;
+  status: string;
+}
+
+export interface Snapshot {
+  phase: Phase;
+  paused: boolean;
+  seed: string;
+  speed: number;
+  settings: Settings;
+  mission: Mission | null;
+  generation: number;
+  time: number;
+  alive: number;
+  population: number;
+  liveAverage: number;
+  best: readonly number[];
+  average: readonly number[];
+  diversity: number;
+  drops: number;
+  champion: (Champion & ReturnType<typeof describeBrain>) | null;
+  watched: CreatureView | null;
+  watchingLeader: boolean;
+  score: number;
+  duel: { player: CreatureView; rival: CreatureView; left: number; waiting: boolean } | null;
+  duelWins: number;
+}
+
+const view = (c: Creature): CreatureView => ({
+  fitness: fitnessOf(c),
+  food: c.food,
+  age: c.age,
+  energy: c.energy,
+  status: c.alive ? "alive" : c.cause,
+});
+
+/** Winning early is worth more: 1000 points plus 100 per unused generation. */
+export const missionScore = (mission: Mission, generationsUsed: number) =>
+  1000 + 100 * Math.max(0, mission.limit - generationsUsed);
+
+/** Owns the population, the current world, and the rules of each game mode. */
+export class EvolutionEngine extends Store<Snapshot> {
+  world: World;
+  watched: Creature | null = null;
+  private genomes: Genome[] = [];
+  private lastFitness: number[] = [];
+  private rng: Rng;
+  private phase: Phase = "title";
+  private paused = false;
+  private speed = 1;
+  private seed = DEFAULT_SEED;
+  private settings: Settings = { ...DEFAULTS };
+  private mission: Mission | null = null;
+  private generation = 1;
+  private best: number[] = [];
+  private average: number[] = [];
+  private spread = 0;
+  private drops = DROPS_PER_GENERATION;
+  private champion: Champion | null = null;
+  private score = 0;
+  private duelWins = 0;
+  private duelCount = 0;
+  /** A duel holds still until the player first steers. */
+  private duelWaiting = false;
+  private duelReturn: Phase = "evolve";
+  private pilotHeading: number | null = null;
+  private pending = 0;
+  private sincePublish = 0;
+
+  constructor() {
+    super();
+    this.rng = createRng(this.seed);
+    this.world = this.populate();
+  }
+
+  /** The creature the inspector follows: the player's pick, or the live leader. */
+  get focus(): Creature | null {
+    if (this.watched) return this.watched;
+    let leader: Creature | null = null;
+    for (const c of this.world.creatures) {
+      if (!leader || fitnessOf(c) > fitnessOf(leader)) leader = c;
+    }
+    return leader;
+  }
+
+  protected snapshot(): Snapshot {
+    const { creatures } = this.world;
+    const inDuel = this.phase === "duel" || this.phase === "duelOver";
+    return {
+      phase: this.phase,
+      paused: this.paused,
+      seed: this.seed,
+      speed: this.speed,
+      settings: this.settings,
+      mission: this.mission,
+      generation: this.generation,
+      time: this.world.time,
+      alive: creatures.filter((c) => c.alive).length,
+      population: creatures.length,
+      liveAverage: creatures.reduce((sum, c) => sum + fitnessOf(c), 0) / creatures.length,
+      best: this.best,
+      average: this.average,
+      diversity: this.spread,
+      drops: this.drops,
+      champion: this.champion && { ...this.champion, ...describeBrain(this.champion.genome) },
+      watched: this.focus && view(this.focus),
+      watchingLeader: this.watched === null,
+      score: this.score,
+      duel: inDuel
+        ? {
+            player: view(creatures[0]),
+            rival: view(creatures[1]),
+            left: Math.max(0, this.world.duration - this.world.time),
+            waiting: this.duelWaiting,
+          }
+        : null,
+      duelWins: this.duelWins,
+    };
+  }
+
+  start(mission: Mission | null) {
+    this.mission = mission;
+    this.settings = mission
+      ? { ...this.settings, food: mission.food, predators: mission.predators }
+      : { ...this.settings };
+    this.phase = "evolve";
+    this.reset();
+  }
+
+  /** Restarts from generation 1. The same seed and settings replay the same run. */
+  reset(seed = this.seed) {
+    this.seed = seed.trim() || DEFAULT_SEED;
+    this.rng = createRng(this.seed);
+    this.generation = 1;
+    this.best = [];
+    this.average = [];
+    this.champion = null;
+    this.score = 0;
+    this.duelWins = 0;
+    this.duelCount = 0;
+    this.paused = false;
+    if (this.phase !== "title") this.phase = "evolve";
+    this.genomes = [];
+    this.world = this.populate();
+    this.publish();
+  }
+
+  toTitle() {
+    this.phase = "title";
+    this.mission = null;
+    this.settings = { ...DEFAULTS };
+    this.reset();
+  }
+
+  setPaused(paused: boolean) {
+    this.paused = paused;
+    this.publish();
+  }
+
+  setSpeed(speed: number) {
+    this.speed = speed;
+    this.publish();
+  }
+
+  /** Food and predators change at once; population and mutation at the next breeding. */
+  configure(change: Partial<Settings>) {
+    const next = { ...this.settings, ...change };
+    if (this.mission) {
+      next.food = this.mission.food;
+      next.predators = this.mission.predators;
+    }
+    if (this.phase === "evolve") {
+      if (next.food !== this.settings.food) setFood(this.world, next.food);
+      if (next.predators !== this.settings.predators) setPredators(this.world, next.predators);
+    }
+    this.settings = next;
+    this.publish();
+  }
+
+  /** After a mission ends, keep evolving the same population without a goal. */
+  continueFreely() {
+    this.mission = null;
+    this.phase = "evolve";
+    this.nextGeneration();
+    this.publish();
+  }
+
+  /** Finishes the current generation immediately and breeds the next one. */
+  stepGeneration() {
+    if (this.phase !== "evolve") return;
+    while (!isOver(this.world)) stepWorld(this.world);
+    this.finishGeneration();
+    this.publish();
+  }
+
+  drop(x: number, y: number) {
+    if (this.phase !== "evolve" || this.drops === 0) return;
+    this.drops--;
+    dropFood(this.world, x, y);
+    this.publish();
+  }
+
+  /** Watch the creature under a point. Returns false if there is none. */
+  watchAt(x: number, y: number): boolean {
+    let found: Creature | null = null;
+    let best = 16;
+    for (const c of this.world.creatures) {
+      const d = Math.hypot(c.x - x, c.y - y);
+      if (c.alive && d < best) {
+        best = d;
+        found = c;
+      }
+    }
+    if (found) this.watched = found;
+    this.publish();
+    return found !== null;
+  }
+
+  watchLeader() {
+    this.watched = null;
+    this.publish();
+  }
+
+  startDuel() {
+    if (!this.champion) return;
+    if (this.phase !== "duelOver" && this.phase !== "duel") this.duelReturn = this.phase;
+    this.phase = "duel";
+    this.paused = false;
+    this.watched = null;
+    this.pilotHeading = null;
+    this.duelWaiting = true;
+    this.pending = 0;
+    this.duelCount++;
+    const { genome } = this.champion;
+    this.world = createWorld([genome, genome], {
+      seed: `${this.seed}:duel:${this.duelCount}`,
+      food: 20,
+      predators: this.settings.predators,
+      duration: DUEL_SECONDS,
+    });
+    this.publish();
+  }
+
+  /** Leaves the duel and returns to evolving, replaying the interrupted generation. */
+  endDuel() {
+    this.phase = this.duelReturn;
+    this.world = this.populate();
+    this.publish();
+  }
+
+  /** The direction the player wants to go in a duel, or null to coast. */
+  setPilot(heading: number | null) {
+    this.pilotHeading = heading;
+  }
+
+  frame(dt: number) {
+    const running = (this.phase === "evolve" || this.phase === "duel") && !this.paused;
+    if (!running) return;
+    if (this.phase === "duel" && this.duelWaiting) {
+      if (this.pilotHeading === null) return;
+      this.duelWaiting = false;
+    }
+    const speed = this.phase === "duel" ? 1 : this.speed;
+    this.pending += dt * speed;
+    // Never let simulation work eat the whole frame; drop time instead.
+    const deadline = performance.now() + 10;
+    while (this.pending >= STEP) {
+      this.pending -= STEP;
+      this.advance();
+      if (this.phase !== "evolve" && this.phase !== "duel") {
+        this.pending = 0;
+        return;
+      }
+      if (performance.now() > deadline) this.pending = Math.min(this.pending, STEP);
+    }
+    this.sincePublish += dt;
+    if (this.sincePublish > 0.12) {
+      this.sincePublish = 0;
+      this.publish();
+    }
+  }
+
+  private advance() {
+    if (this.phase === "duel") {
+      const me = this.world.creatures[0];
+      const steering: Steering =
+        this.pilotHeading === null ? { turn: 0, thrust: 0 } : steerToward(me, this.pilotHeading);
+      stepWorld(this.world, { index: 0, steering });
+      const rival = this.world.creatures[1];
+      if (isOver(this.world) || (!me.alive && rival.food > me.food) || (!rival.alive && me.food > rival.food)) {
+        this.phase = "duelOver";
+        if (me.food > rival.food) this.duelWins++;
+        this.publish();
+      }
+      return;
+    }
+    stepWorld(this.world);
+    if (isOver(this.world)) {
+      this.finishGeneration();
+      this.publish();
+    }
+  }
+
+  private finishGeneration() {
+    const { creatures } = this.world;
+    const fitness = creatures.map(fitnessOf);
+    this.lastFitness = fitness;
+    const top = fitness.indexOf(Math.max(...fitness));
+    const average = fitness.reduce((a, b) => a + b, 0) / fitness.length;
+    // New arrays, so React sees a changed reference and redraws the chart.
+    this.best = [...this.best, fitness[top]];
+    this.average = [...this.average, average];
+    if (!this.champion || fitness[top] > this.champion.fitness) {
+      this.champion = {
+        genome: creatures[top].genome.slice(),
+        fitness: fitness[top],
+        food: creatures[top].food,
+        age: creatures[top].age,
+        generation: this.generation,
+      };
+    }
+    if (this.mission && average >= this.mission.target) {
+      this.phase = "won";
+      this.score = missionScore(this.mission, this.generation);
+    } else if (this.mission && this.generation >= this.mission.limit) {
+      this.phase = "lost";
+    } else {
+      this.nextGeneration();
+    }
+  }
+
+  private nextGeneration() {
+    this.genomes = breed(this.genomes, this.lastFitness, this.settings.population, this.settings.mutation, this.rng);
+    this.generation++;
+    this.world = this.populate();
+  }
+
+  /** Creates the world for the current generation, seeding genomes if there are none. */
+  private populate(): World {
+    if (this.genomes.length === 0) {
+      this.genomes = Array.from({ length: this.settings.population }, () => randomGenome(this.rng));
+    }
+    this.spread = diversity(this.genomes);
+    this.watched = null;
+    this.pending = 0;
+    this.drops = DROPS_PER_GENERATION;
+    return createWorld(this.genomes, {
+      seed: `${this.seed}:${this.generation}`,
+      food: this.settings.food,
+      predators: this.settings.predators,
+      duration: GENERATION_SECONDS,
+    });
+  }
+}

@@ -19,7 +19,15 @@ export function Button({ variant = "default", className = "", type = "button", .
   );
 }
 
-export function Panel({ title, children, className = "" }: { title?: string; children: ReactNode; className?: string }) {
+export function Panel({
+  title,
+  children,
+  className = "",
+}: {
+  title?: string;
+  children: ReactNode;
+  className?: string;
+}) {
   return (
     <section className={`rounded-lg border border-line bg-panel p-4 ${className}`}>
       {title && <h2 className="mb-3 text-sm font-semibold">{title}</h2>}
